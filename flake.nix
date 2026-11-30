@@ -24,6 +24,17 @@
       inputs.uv2nix.follows = "uv2nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # The chat client of the xmpp-agent example (examples/xmpp-agent), and nix-darwin for its macOS configuration.
+    # Pinned to main until xmpp-agent-tools has a tag.
+    xmpp-agent-tools = {
+      url = "github:kauki-labs/xmpp-agent-tools";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    nix-darwin = {
+      url = "github:nix-darwin/nix-darwin";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -34,6 +45,8 @@
       pyproject-nix,
       uv2nix,
       pyproject-build-systems,
+      xmpp-agent-tools,
+      nix-darwin,
       ...
     }:
     let
@@ -216,6 +229,44 @@
         in
         {
           build = agenticToolsBySystem.${system};
+
+          # examples/xmpp-agent: both configurations evaluate with the real modules (NixOS and nix-darwin), the binary
+          # accepts the file each one renders, and neither the unit nor the plist holds a secret.
+          xmpp-agent-example =
+            let
+              nixos = nixpkgs.lib.nixosSystem {
+                modules = [
+                  xmpp-agent-tools.nixosModules.xmpp-agent
+                  self.nixosModules.sandbox
+                  ./examples/xmpp-agent/nixos.nix
+                  stubSystem
+                ];
+              };
+              darwin = nix-darwin.lib.darwinSystem {
+                system = "aarch64-darwin";
+                modules = [
+                  xmpp-agent-tools.darwinModules.xmpp-agent
+                  ./examples/xmpp-agent/darwin.nix
+                ];
+              };
+              agent = xmpp-agent-tools.packages.${system}.xmpp-agent;
+              toml = sys: (pkgs.formats.toml { }).generate "agent.toml" sys.config.services.xmpp-agent.settings;
+              # Forcing the derivation paths makes any option, assertion or module error fail this check at evaluation.
+              evaluated = builtins.unsafeDiscardStringContext (
+                nixos.config.system.build.toplevel.drvPath + darwin.config.system.build.toplevel.drvPath
+              );
+            in
+            pkgs.runCommand "xmpp-agent-example" { nativeBuildInputs = [ pkgs.jq ]; } ''
+              echo ${evaluated} > /dev/null
+              export XAT_PASSWORD=placeholder XAT_CWD="$PWD"
+              ${agent}/bin/xmpp-agent --check-config --config ${toml nixos} | grep -q 'config ok'
+              ${agent}/bin/xmpp-agent --check-config --config ${toml darwin} | grep -q 'config ok'
+              # No password in either rendered file or in the launchd plist: only the path of the password file.
+              ! grep -q 'placeholder' ${toml nixos} ${toml darwin}
+              grep -q '^password_file = ' ${toml nixos}
+              grep -q '^password_file = ' ${toml darwin}
+              touch "$out"
+            '';
 
           # nixosModules.sandbox must evaluate into a complete NixOS system for every tool choice, with
           # the user and the home files each tool needs. Forcing each system's drvPath at eval time fails the
