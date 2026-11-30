@@ -57,7 +57,8 @@ The other options (rooms, signing, directory, metrics) are in
 ## 4. macOS
 
 [`examples/xmpp-agent/darwin.nix`](../examples/xmpp-agent/darwin.nix) sets the same options for a launchd user agent that runs as the
-logged-in user. The plist holds paths only. `outputPath` collects the process's stdout and stderr, for start-up errors.
+logged-in user. nix-darwin applies a per-user launchd agent to `system.primaryUser`, so set it to your user name (the example does, with
+`system.stateVersion`); evaluation fails without it. The plist holds paths only. `outputPath` collects the process's stdout and stderr, for start-up errors.
 
 ## 5. Model login
 

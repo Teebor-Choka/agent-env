@@ -53,7 +53,6 @@
         modules = [
           xmpp-agent-tools.darwinModules.xmpp-agent
           ./darwin.nix
-          { system.stateVersion = 6; }
         ];
       };
     };

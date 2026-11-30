@@ -2,6 +2,10 @@
 # Every value is a placeholder; replace each one before you deploy.
 { ... }:
 {
+  # nix-darwin runs activation as root and applies a per-user launchd agent to `system.primaryUser`: name the user whose Mac this is.
+  system.primaryUser = "user";
+  system.stateVersion = 7; # set once on a new install, then leave it
+
   services.xmpp-agent = {
     enable = true;
 
