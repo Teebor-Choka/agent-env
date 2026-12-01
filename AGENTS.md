@@ -14,7 +14,6 @@ built the way it is.
 | `modules/agentic.nix` | The environment module, exported as `nixosModules.agentic` and `darwinModules.agentic` (platform fixed per export) |
 | `modules/sandbox.nix` | `nixosModules.sandbox`: a basic `user@sandbox` (an ordinary account with a minimal home, the chosen harnesses, a DynamicUser proxy; no home-manager) |
 | `modules/t3-connect/` | The t3-connect layer (`docs/decisions/t3-connect-layer.md`): `guest.nix` (`nixosModules.t3-connect`), `host.nix` (`nixosModules.t3-connect-host`, the one module that knows about a bridge and a firewall), `delegator.nix` (`homeModules.t3-connect-delegator`), `sandbox.nix` (`nixosModules.t3-sandbox`, the one-import guest: `sandbox` plus `t3-connect`), `link-vm.nix` (`t3-link-vm`) |
-| `examples/xmpp-agent/` | Example of `xmpp-agent` (from `xmpp-agent-tools`) as a NixOS service and a nix-darwin launchd agent: `nixos.nix`, `darwin.nix`, `flake.nix`; `docs/xmpp-agent-setup.md`; `checks.<system>.xmpp-agent-example` evaluates both and checks the rendered config |
 | `modules/shared.nix` | Proxy flags and MCP wrapper shared by `agentic.nix` and `sandbox.nix` |
 | `modules/cbm-heal.sh`, `modules/cbm-heal.nix` | The codebase-memory-mcp wedge watchdog (`agentic.codebaseMemory`): the script, and its packaging with bash and python3 pinned to the store |
 | `tests/sandbox-boot.sh` | Live boot test, `nix run .#test-sandbox` (needs sandy; never run in CI) |

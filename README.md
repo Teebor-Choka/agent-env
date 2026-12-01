@@ -135,11 +135,10 @@ range `fd7a:115c:a1e0::/48`. Checks: `nix flake check --all-systems` evaluates t
 runs the `t3-link-vm` and `t3-unlink-vm` suites; the rules are proven in two VMs with `nix build .#t3-connect-host-test -L` on a KVM host.
 From macOS with a Linux builder, add `--max-jobs 0`: `preferLocalBuild` derivations (`writeText`) otherwise run on the Mac and fail with `Undefined error: 0`.
 
-### xmpp-agent example
+### xmpp-agent
 
-[`examples/xmpp-agent/`](examples/xmpp-agent) runs `xmpp-agent` (a chat client that lets a human talk to a coding agent over XMPP, from
-[`kauki-labs/xmpp-agent-tools`](https://github.com/kauki-labs/xmpp-agent-tools)) as a NixOS service and as a nix-darwin launchd agent.
-Setup, secrets and the model login: [`docs/xmpp-agent-setup.md`](docs/xmpp-agent-setup.md).
+Running `xmpp-agent` (a chat client for a coding agent over XMPP) from Nix, on NixOS, nix-darwin and home-manager, is documented where
+it lives: [`docs/nix.md` in `kauki-labs/xmpp-agent-tools`](https://github.com/kauki-labs/xmpp-agent-tools/blob/main/docs/nix.md).
 
 ## Updating
 
