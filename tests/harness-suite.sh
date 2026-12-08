@@ -18,7 +18,7 @@ else
 fi
 get() { jq -c "$1" <<<"$out"; }
 
-check "the five harnesses" '["claude","codex","omp","opencode","pi"]' "$(get '.harnesses')"
+check "the six harnesses" '["antigravity","claude","codex","omp","opencode","pi"]' "$(get '.harnesses')"
 
 # --- Codex: Claude's JSON shape, Codex tool names and PLUGIN_ROOT ---
 check "codex renders the gated manifest like Claude, with PLUGIN_ROOT" \
@@ -48,13 +48,13 @@ check "gated manifest on opencode: no shim yet" \
 check "enforce block on an event the harness cannot block is unblockable" \
   '{"x":"unblockable","y":"block"}' "$(get '.unblockable.claude')"
 check "a block hook with only some aliases on the harness is partial (codex), full where all exist (pi)" \
-  '{"claude":"block","codex":"partial","omp":"block","opencode":"no-shim","pi":"block"}' "$(get '.partial | map_values(.g)')"
+  '{"antigravity":"block","claude":"block","codex":"partial","omp":"block","opencode":"no-shim","pi":"block"}' "$(get '.partial | map_values(.g)')"
 check "raw matcher on a tool event: Claude only, n/a elsewhere" \
-  '{"claude":"warn","codex":"claude-only","omp":"claude-only","opencode":"claude-only","pi":"claude-only"}' "$(get '.rawMatcherCoverage | map_values(.m)')"
+  '{"antigravity":"claude-only","claude":"warn","codex":"claude-only","omp":"claude-only","opencode":"claude-only","pi":"claude-only"}' "$(get '.rawMatcherCoverage | map_values(.m)')"
 check "codex renders nothing for a raw tool matcher" '{}' "$(get '.rawMatcherCodex.hooks')"
 check "omp and pi shims read no hook with a raw tool matcher" '[[],[]]' "$(get '[.rawMatcherOmp, .rawMatcherPi]')"
-check "file.search: claude warn, codex n/a (no such tool), omp and pi warn/silent, opencode n/a" \
-  '{"claude":"warn","codex":"n/a","omp":"warn","opencode":"n/a","pi":"silent"}' "$(get '.searchCoverage | map_values(.s)')"
+check "file.search: claude warn, codex and antigravity n/a (no such tool), omp and pi warn/silent, opencode n/a" \
+  '{"antigravity":"n/a","claude":"warn","codex":"n/a","omp":"warn","opencode":"n/a","pi":"silent"}' "$(get '.searchCoverage | map_values(.s)')"
 check "file.search on omp" '"grep|glob|find"' "$(get '.searchOmp[0].tools')"
 check "file.search on pi" '"grep|find|ls"' "$(get '.searchPi[0].tools')"
 check "codex drops a file.search hook" '{}' "$(get '.searchCodex.hooks')"
@@ -93,4 +93,25 @@ shim=$(jq -r .shimText <<<"$out")
 check "shim text imports the omp adapter from the runtime" '1' "$(grep -cF 'import { ompExtension } from "/store/runtime/adapters.mjs";' <<<"$shim" || true)"
 check "shim text bakes the plugin root" '1' "$(grep -cF '"root":"/store/plugin"' <<<"$shim" || true)"
 check "shim text exports the extension" '1' "$(grep -cF 'export default ompExtension(' <<<"$shim" || true)"
+
+# --- Antigravity: top-level named hook, grouped PreToolUse/PostToolUse, flat SessionStart/Stop ---
+check "antigravity gated: PreToolUse matcher is run_command" '"run_command"' "$(get '.agyGated.gated.PreToolUse[0].matcher')"
+check "antigravity gated: SessionStart is a flat handler array with timeout" '10' "$(get '.agyGated.gated.SessionStart[0].timeout')"
+check "antigravity gated: PreToolUse command invokes the adapter with ./hooks/gate.sh" 'true' \
+  "$(get '.agyGated.gated.PreToolUse[0].hooks[0].command | contains("/store/antigravity-adapter.mjs") and contains("--event tool.before") and contains("--enforce block") and contains("./hooks/gate.sh")')"
+check "antigravity multi: PreToolUse covers edit_file|write_file, read_file, invoke_subagent, ask_question" \
+  '["edit_file|write_file","read_file","invoke_subagent","ask_question"]' "$(get '[.agyMulti.multi.PreToolUse[].matcher]')"
+check "antigravity multi: drops subagent.start, keeps PostToolUse, PreToolUse, SessionStart, Stop" \
+  '["PostToolUse","PreToolUse","SessionStart","Stop"]' "$(get '.agyMulti.multi | keys')"
+check "antigravity drops raw tool matcher and returns empty map" '{}' "$(get '.agyRawMatcher')"
+check "antigravity drops file.search and returns empty map" '{}' "$(get '.agySearch')"
+check "antigravity coverage matches its supported events and tools" \
+  '{"after":"warn","ask-guard":"block","boot":"warn","done":"warn","edit-guard":"block","read-nudge":"warn","spawn-guard":"block","sub":"n/a"}' "$(cov antigravity)"
+check "antigravity groups two hooks sharing run_command matcher into one group" '2' \
+  "$(get '.agySharedAndPrompt.combo.PreToolUse[0].hooks | length')"
+check "antigravity carries timeout in both command flag and handler object" 'true' \
+  "$(get '.agySharedAndPrompt.combo.PreToolUse[0].hooks[0] | .timeout == 12 and (.command | contains("--timeout 12"))')"
+check "antigravity maps prompt.submit to flat PreInvocation array" '15' \
+  "$(get '.agySharedAndPrompt.combo.PreInvocation[0].timeout')"
+check "antigravity rejects an invalid hook manifest" 'true' "$(get '.agyInvalidFails')"
 exit $fail

@@ -7,6 +7,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 let
@@ -21,6 +22,7 @@ let
     removePrefix
     ;
   cfg = config.home.swePlugin;
+  antigravityLib = import ./antigravity-plugin-lib.nix { inherit lib pkgs; };
   # The plugin closure is itself a plugin dir (.claude-plugin/plugin.json, hooks/,
   # skills/), so its store path is Claude Code's `--plugin-dir` value verbatim.
   pluginDir = "${cfg.package}";
@@ -47,6 +49,7 @@ in
           "opencode"
           "omp"
           "codex"
+          "antigravity"
         ]
       );
       default = [
@@ -146,6 +149,17 @@ in
     (mkIf (elem "opencode" cfg.agents) {
       home.file.".config/opencode/plugin/swe-workflows.mjs".source =
         "${cfg.package}/hooks/opencode/guard.mjs";
+    })
+
+    # Antigravity: build an Antigravity-native closure (root hooks.json via antigravity-adapter.mjs,
+    # translated agents/*.md, commands/ -> skills/) and join home.agentPlugins.antigravityPlugins.
+    (mkIf (elem "antigravity" cfg.agents) {
+      home.agentPlugins.antigravityPlugins.swe-workflows = toString (
+        antigravityLib.mkPlugin {
+          name = "swe-workflows";
+          src = cfg.package;
+        }
+      );
     })
 
     # Codex: user-level PreToolUse hook. Codex has no fragment include, so the

@@ -17,6 +17,33 @@ let
     "stop"
   ];
   table = {
+    antigravity = {
+      canBlock = [
+        "tool.before"
+        "prompt.submit"
+        "stop"
+      ];
+      events = {
+        "session.start".event = "SessionStart";
+        "session.end" = null;
+        "prompt.submit".event = "PreInvocation";
+        "tool.before".event = "PreToolUse";
+        "tool.after".event = "PostToolUse";
+        "subagent.start" = null;
+        "stop".event = "Stop";
+        "compact" = null;
+      };
+      tools = {
+        "shell" = "run_command";
+        "file.read" = "read_file";
+        "file.edit" = "edit_file|write_file";
+        "agent.spawn" = "invoke_subagent";
+        "ask.user" = "ask_question";
+        "message.send" = "send_message";
+        "wake.schedule" = "schedule";
+        "file.search" = null;
+      };
+    };
     claude = {
       inherit (plugins.claudeTables) events tools;
       # A raw `matcher` on a tool event is Claude vocabulary: only Claude renders it.
@@ -309,6 +336,81 @@ rec {
       inherit (table.codex) events tools rootVar;
       rawToolMatcher = false;
     };
+
+  # Antigravity `<plugin-root>/hooks.json`: top-level named hook group, grouped `{ matcher, hooks }`
+  # for PreToolUse/PostToolUse, flat handler arrays for SessionStart/PreInvocation/Stop, invoking
+  # antigravity-adapter.mjs to translate protojson <-> Claude hook contract. Returns `{}` when no
+  # hook in the manifest applies to Antigravity.
+  renderAntigravityHooks =
+    {
+      name,
+      manifest,
+      nodeBin,
+      adapter,
+    }:
+    let
+      t = table.antigravity;
+      errors = plugins.validateHooks manifest;
+      groupedEvents = [
+        "PreToolUse"
+        "PostToolUse"
+      ];
+      resolve =
+        h:
+        let
+          ev = t.events.${h.event};
+          mapped = plugins.mappedTools t.tools h;
+          rawOnTool = h ? matcher && builtins.elem h.event plugins.toolEvents;
+          timeoutFlag = lib.optionalString ((h.timeout or null) != null) " --timeout ${toString h.timeout}";
+        in
+        if ev == null || (mapped != null && mapped == [ ]) || rawOnTool then
+          null
+        else
+          {
+            inherit (ev) event;
+            matcher = if mapped != null then lib.concatStringsSep "|" mapped else "*";
+            entry = {
+              type = "command";
+              command = "${lib.escapeShellArg nodeBin} ${lib.escapeShellArg adapter} --event ${h.event} --enforce ${h.enforce} --id ${lib.escapeShellArg h.id}${timeoutFlag} --script ${lib.escapeShellArg "./${h.script}"}";
+            }
+            // lib.optionalAttrs ((h.timeout or null) != null) { inherit (h) timeout; };
+          };
+      add =
+        acc: r:
+        if builtins.elem r.event groupedEvents then
+          let
+            groups = acc.${r.event} or [ ];
+            i = lib.lists.findFirstIndex (g: g.matcher == r.matcher) null groups;
+          in
+          acc
+          // {
+            ${r.event} =
+              if i == null then
+                groups
+                ++ [
+                  {
+                    inherit (r) matcher;
+                    hooks = [ r.entry ];
+                  }
+                ]
+              else
+                lib.imap0 (j: g: if j == i then g // { hooks = g.hooks ++ [ r.entry ]; } else g) groups;
+          }
+        else
+          acc
+          // {
+            ${r.event} = (acc.${r.event} or [ ]) ++ [ r.entry ];
+          };
+      eventsMap = builtins.foldl' add { } (lib.filter (r: r != null) (map resolve manifest.hooks));
+    in
+    if errors != [ ] then
+      throw (plugins.invalidManifestMessage errors)
+    else if eventsMap == { } then
+      { }
+    else
+      {
+        ${name} = eventsMap;
+      };
 
   # harness -> hook id -> status, for a validated manifest. Throws on an invalid manifest.
   coverage =

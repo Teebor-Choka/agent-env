@@ -30,6 +30,59 @@ in
 {
   codexGated = l.renderCodexHooks byName.gated.hooks;
   codexMulti = l.renderCodexHooks multi;
+  agyGated = l.renderAntigravityHooks {
+    name = "gated";
+    manifest = byName.gated.hooks;
+    nodeBin = "/store/node";
+    adapter = "/store/antigravity-adapter.mjs";
+  };
+  agyMulti = l.renderAntigravityHooks {
+    name = "multi";
+    manifest = multi;
+    nodeBin = "/store/node";
+    adapter = "/store/antigravity-adapter.mjs";
+  };
+  agyRawMatcher = l.renderAntigravityHooks {
+    name = "raw";
+    manifest = rawMatcherHooks;
+    nodeBin = "/store/node";
+    adapter = "/store/antigravity-adapter.mjs";
+  };
+  agySearch = l.renderAntigravityHooks {
+    name = "search";
+    manifest = searchHooks;
+    nodeBin = "/store/node";
+    adapter = "/store/antigravity-adapter.mjs";
+  };
+  agySharedAndPrompt = l.renderAntigravityHooks {
+    name = "combo";
+    manifest.hooks = [
+      (h "a" "tool.before" {
+        tools = [ "shell" ];
+        enforce = "block";
+        timeout = 12;
+      })
+      (h "b" "tool.before" {
+        tools = [ "shell" ];
+        enforce = "warn";
+      })
+      (h "p" "prompt.submit" {
+        enforce = "warn";
+        timeout = 15;
+      })
+    ];
+    nodeBin = "/store/node";
+    adapter = "/store/antigravity-adapter.mjs";
+  };
+  agyInvalidFails =
+    !(builtins.tryEval (
+      builtins.deepSeq (l.renderAntigravityHooks {
+        name = "bad";
+        manifest.hooks = [ { id = "x"; } ];
+        nodeBin = "/store/node";
+        adapter = "/store/antigravity-adapter.mjs";
+      }) true
+    )).success;
   coverage = l.coverage multi;
   coverageGated = l.coverage byName.gated.hooks;
   unblockable = l.coverage {

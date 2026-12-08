@@ -223,13 +223,18 @@ in
       the [1m] suffix is selected (this wires [1m] onto an explicitly-set ANTHROPIC_MODEL). Requires
       claudeProvider = "anthropic"'';
 
-    codebaseMemory.enable = lib.mkEnableOption ''
-      codebase-memory-mcp as part of the environment: the package, its registration in an existing
-      ~/.claude.json (an in-place merge, never an overwrite), and on macOS the cbm-heal launchd agent
-      that restarts the daemon when it wedges (every 10 minutes it probes with a real initialize request and
-      kills the daemon only on the -32001 error; it exits quietly if the server is not installed).
-      Independent of `enable`, so a host with no harness can carry it too; needs `user`. Turning it off
-      removes all three'';
+    codebaseMemory = {
+      enable = lib.mkEnableOption ''
+        codebase-memory-mcp as part of the environment: the package, its registration in an existing
+        ~/.claude.json (an in-place merge, never an overwrite), and on macOS the cbm-heal launchd agent
+        that restarts the daemon when it wedges (every 10 minutes it probes with a real initialize request and
+        kills the daemon only on the -32001 error; it exits quietly if the server is not installed).
+        Independent of `enable`, so a host with no harness can carry it too; needs `user`. Turning it off
+        removes all three'';
+      antigravity = lib.mkEnableOption ''
+        registering codebase-memory-mcp in ~/.gemini/config/mcp_config.json (in-place merge,
+        never clobbering other servers) when codebaseMemory.enable is on'';
+    };
 
     ephemeralDisk = lib.mkOption {
       type = lib.types.bool;
@@ -655,6 +660,33 @@ in
                   fi
                 fi
               '';
+              home.activation.antigravityMcpCodebaseMemory = lib.mkIf cfg.codebaseMemory.antigravity (
+                lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+                  dir="$HOME/.gemini/config"
+                  f="$dir/mcp_config.json"
+                  if [ ! -L "$f" ]; then
+                    $DRY_RUN_CMD mkdir -p "$dir"
+                    desired=$(${pkgs.jq}/bin/jq -cn '{command:"codebase-memory-mcp",args:[]}')
+                    if [ -s "$f" ] && ${pkgs.jq}/bin/jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+                      current=$(${pkgs.jq}/bin/jq -c '.mcpServers["codebase-memory-mcp"] // empty' "$f" 2>/dev/null || true)
+                      base="$f"
+                    else
+                      current=""
+                      base=""
+                    fi
+                    if [ "$current" != "$desired" ]; then
+                      tmp="$(mktemp "$dir/mcp_config.json.cm.XXXXXX")"
+                      if [ -n "$base" ]; then
+                        ${pkgs.jq}/bin/jq --argjson cm "$desired" '.mcpServers = ((.mcpServers // {}) + {"codebase-memory-mcp": $cm})' "$base" > "$tmp"
+                      else
+                        ${pkgs.jq}/bin/jq -n --argjson cm "$desired" '{mcpServers: {"codebase-memory-mcp": $cm}}' > "$tmp"
+                      fi
+                      chmod 600 "$tmp"
+                      $DRY_RUN_CMD mv "$tmp" "$f"
+                    fi
+                  fi
+                ''
+              );
             };
         }
         (

@@ -314,4 +314,164 @@
         touch "$out"
       '';
 
+  # Antigravity native plugin closure builder + opt-in flags (home.agentPlugins.antigravity,
+  # home.swePlugin.agents = [ "antigravity" ]). See tests/antigravity-plugins-suite.sh.
+  antigravity-plugins =
+    let
+      agyLib = import ../modules/home/antigravity-plugin-lib.nix { inherit lib pkgs; };
+      fixturePlugin = pkgs.runCommand "fixture-agy-src" { } ''
+        mkdir -p "$out/.claude-plugin" "$out/skills/demo" "$out/agents" "$out/commands" "$out/hooks" "$out/output-styles"
+        cat > "$out/.claude-plugin/plugin.json" <<'EOF'
+        {"name":"demo","version":"1.2.3","description":"Demo plugin","author":{"name":"Team","url":"https://example.com","extra":"drop-me"}}
+        EOF
+        printf '%s\n' '---' 'name: demo' 'description: Demo skill' '---' 'Original demo body.' > "$out/skills/demo/SKILL.md"
+        printf '%s\n' '---' 'name: reviewer' 'description: Read-only reviewer' 'tier: reasoning' 'tools: Read, Grep, Glob, mcp__codebase-memory-mcp__search_graph' '---' 'Review.' > "$out/agents/reviewer.md"
+        printf '%s\n' '---' 'name: watcher' 'description: Light watcher' 'tier: light' 'tools:' '  - Bash' '  - Read' '---' 'Watch.' > "$out/agents/watcher.md"
+        printf '%s\n' '---' 'name: builder' 'description: Builder' 'tier: execution' 'tools: Read, Bash, Edit, Write, WebSearch' '---' 'Build.' > "$out/agents/builder.md"
+        printf '%s\n' '---' 'name: explicit' 'description: Explicit model' 'tier: reasoning' 'model: inherit' 'tools: Read' '---' 'Explicit.' > "$out/agents/explicit.md"
+        printf '%s\n' '---' 'description: Quick fix' '---' 'Fix $ARGUMENTS.' > "$out/commands/fix.md"
+        printf '%s\n' 'Bare command body.' > "$out/commands/bare.md"
+        printf '%s\n' '---' 'description: Should not overwrite skill' '---' 'Clobber attempt.' > "$out/commands/demo.md"
+        echo 'style' > "$out/output-styles/unslop.md"
+        echo '# Contributor docs' > "$out/AGENTS.md"
+        cat > "$out/hooks/manifest.json" <<'EOF'
+        {"hooks":[
+          {"id":"gate","event":"tool.before","tools":["shell"],"script":"hooks/gate.sh","enforce":"block"},
+          {"id":"boot","event":"session.start","script":"hooks/boot.sh","enforce":"warn"}
+        ]}
+        EOF
+        echo '{}' > "$out/hooks/hooks.json"
+        printf '#!/bin/sh\nexit 0\n' > "$out/hooks/gate.sh"
+        printf '#!/bin/sh\nexit 0\n' > "$out/hooks/boot.sh"
+        chmod +x "$out/hooks/gate.sh" "$out/hooks/boot.sh"
+      '';
+      dirBuilt = agyLib.mkPlugin {
+        name = "demo";
+        src = fixturePlugin;
+      };
+      skillsBuilt = agyLib.mkPlugin {
+        name = "solo";
+        description = "Skills-mode plugin";
+        skills.solo = "${../tests/fixtures/agent-plugins/tools/solo}";
+      };
+      hmStubs = {
+        options.home.homeDirectory = lib.mkOption { type = lib.types.str; };
+        options.home.file = lib.mkOption {
+          type = lib.types.attrsOf lib.types.attrs;
+          default = { };
+        };
+        options.home.activation = lib.mkOption {
+          type = lib.types.attrsOf lib.types.attrs;
+          default = { };
+        };
+        options.home.sessionVariables = lib.mkOption {
+          type = lib.types.attrsOf lib.types.str;
+          default = { };
+        };
+        options.assertions = lib.mkOption {
+          type = lib.types.listOf lib.types.attrs;
+          default = [ ];
+        };
+        options.programs.zsh = {
+          enable = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+          };
+          initContent = lib.mkOption {
+            type = lib.types.lines;
+            default = "";
+          };
+        };
+        options.programs.bash = {
+          enable = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+          };
+          initExtra = lib.mkOption {
+            type = lib.types.lines;
+            default = "";
+          };
+        };
+        config.home.homeDirectory = "/home/t";
+      };
+      evalAgentPlugins =
+        antigravity:
+        lib.evalModules {
+          specialArgs = {
+            inherit pkgs;
+            lib = lib // {
+              hm.dag.entryAfter = after: data: { inherit after data; };
+            };
+          };
+          modules = [
+            ../modules/home/agent-plugins.nix
+            hmStubs
+            {
+              config.home.agentPlugins = {
+                enable = true;
+                inherit antigravity;
+                marketplaces = [
+                  {
+                    src = "${../tests/fixtures/agent-plugins}";
+                    exclude = [ "skipme" ];
+                  }
+                ];
+              };
+            }
+          ];
+        };
+      evalSwe =
+        agents:
+        lib.evalModules {
+          specialArgs = {
+            inherit pkgs;
+            lib = lib // {
+              hm.dag.entryAfter = after: data: { inherit after data; };
+            };
+          };
+          modules = [
+            ../modules/home/agent-plugins.nix
+            ../modules/home/swe-plugin.nix
+            hmStubs
+            {
+              config.home.swePlugin = {
+                enable = true;
+                package = fixturePlugin;
+                inherit agents;
+              };
+            }
+          ];
+        };
+      meta = pkgs.writeText "antigravity-plugins-meta.json" (
+        builtins.toJSON {
+          offFiles = lib.filter (lib.hasPrefix ".gemini/") (
+            builtins.attrNames (evalAgentPlugins false).config.home.file
+          );
+          onFiles = lib.sort builtins.lessThan (
+            lib.filter (lib.hasPrefix ".gemini/") (builtins.attrNames (evalAgentPlugins true).config.home.file)
+          );
+          sweOff = (evalSwe [ "claude" ]).config.home.agentPlugins.antigravityPlugins;
+          sweOn =
+            (evalSwe [
+              "claude"
+              "antigravity"
+            ]).config.home.agentPlugins.antigravityPlugins;
+        }
+      );
+    in
+    pkgs.runCommand "antigravity-plugins"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.jq
+          pkgs.gnugrep
+          pkgs.gawk
+          pkgs.coreutils
+        ];
+      }
+      ''
+        bash ${../tests/antigravity-plugins-suite.sh} ${dirBuilt} ${skillsBuilt} ${meta}
+        touch "$out"
+      '';
+
 }
