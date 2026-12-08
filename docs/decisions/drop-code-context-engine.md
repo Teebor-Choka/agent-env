@@ -22,9 +22,11 @@ advisories close. The remaining weight (transformers, onnxruntime, litellm, nump
 The earlier choice of one combined environment over a package per tool no longer has a split to
 consider: there is one tool.[^combined]
 
-[^pillow]: Forcing `pillow>=13.0.0` through `[tool.uv] constraint-dependencies` was tried and dropped:
+[^pillow]: The lock resolved `pillow==12.3.0`, flagged by Dependabot. Forcing `pillow>=13.0.0` through `[tool.uv] constraint-dependencies` was tried and dropped:
     `uv lock` failed because `fastembed` caps `pillow<13.0` on every Python branch. The 13 advisories
-    (2 critical, 8 high, 3 moderate) stayed open until this decision removed `fastembed` from the lock.
+    (2 critical, 8 high, 3 moderate) stayed open until this decision removed `fastembed` from the lock. Dropping only the local-embedding extra would
+    have meant requiring a running Ollama server for embeddings.
 [^combined]: A multi-member uv workspace (one `pyproject.toml` per tool) was dropped as unneeded
-    complexity for two always-co-installed tools; one `agentic-tools` environment over
+    complexity for two always-co-installed tools that did not conflict on `PATH`, and uv2nix builds
+    one package set regardless; one `agentic-tools` environment over
     `workspace.deps.default` was built instead. It still holds, now with `headroom` alone.

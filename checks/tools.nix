@@ -5,7 +5,6 @@
   lib,
   system,
   pkgs,
-  get,
 }:
 {
   # The cbm-heal watchdog (agentic.codebaseMemory): restarts the codebase-memory-mcp daemon on the

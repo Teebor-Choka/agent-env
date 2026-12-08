@@ -213,92 +213,103 @@
             sys: path: default:
             lib.attrByPath path default sys.config;
           evalFails = sys: !(builtins.tryEval sys.config.system.build.toplevel.drvPath).success;
-        in
-        {
-          build = agenticToolsBySystem.${system};
 
-          # nixosModules.sandbox must evaluate into a complete NixOS system for every tool choice, with
-          # the user and the home files each tool needs. Forcing each system's drvPath at eval time fails the
-          # check on any option, assertion or overlay error; the live boot (sandy) is run by hand,
-          # see README.
-          sandbox-eval =
+          # Merge the check groups; a name defined in two groups is an error, not a silent last-wins.
+          disjointUnion = lib.foldl' (
+            acc: g:
             let
-              evalWith =
-                tools:
-                nixpkgs.lib.nixosSystem {
-                  modules = [
-                    self.nixosModules.sandbox
-                    {
-                      sandbox.tools = tools;
-                      nixpkgs.hostPlatform = system;
-                      boot.loader.grub.enable = false;
-                      fileSystems."/" = {
-                        device = "/dev/null";
-                        fsType = "ext4";
-                      };
-                      system.stateVersion = "24.05";
-                    }
-                  ];
-                };
-              claudeOnly = evalWith [ "claude" ];
-              all = evalWith [
-                "claude"
-                "opencode"
-                "codex"
-              ];
-              rulesOf = sys: lib.concatStringsSep "\n" sys.config.systemd.tmpfiles.rules;
-              has = sys: path: lib.hasInfix "/home/user/${path} " (rulesOf sys);
-              ok =
-                builtins.all (path: has all path) [
-                  ".claude.json"
-                  ".claude/settings.json"
-                  ".config/opencode/opencode.json"
-                  ".codex/config.toml"
-                ]
-                # an ordinary account with a home, owned by it
-                && all.config.users.users.user.isNormalUser
-                && all.config.users.users.user.home == "/home/user"
-                # a tool that is not selected leaves no config behind
-                && !(has claudeOnly ".codex/config.toml")
-                && !(has claudeOnly ".config/opencode/opencode.json");
-              systems' = [
-                claudeOnly
-                (evalWith [ "opencode" ])
-                (evalWith [ "codex" ])
-                all
-              ];
+              dup = builtins.intersectAttrs acc g;
             in
-            assert ok;
-            pkgs.writeText "sandbox-eval" (
-              builtins.unsafeDiscardStringContext (
-                lib.concatMapStringsSep "\n" (sys: sys.config.system.build.toplevel.drvPath) systems'
-              )
-            );
+            assert lib.assertMsg (dup == { }) "duplicate check name(s): ${toString (lib.attrNames dup)}";
+            acc // g
+          ) { };
+        in
+        disjointUnion [
+          {
+            build = agenticToolsBySystem.${system};
 
-        }
-        // import ./checks/t3.nix {
-          inherit
-            self
-            nixpkgs
-            lib
-            system
-            pkgs
-            stubSystem
-            get
-            evalFails
-            ;
-        }
-        // import ./checks/hooks.nix { inherit lib pkgs; }
-        // import ./checks/tools.nix {
-          inherit
-            nixpkgs
-            lib
-            system
-            pkgs
-            get
-            ;
-        }
-        // import ./checks/meta.nix { inherit lib pkgs; }
+            # nixosModules.sandbox must evaluate into a complete NixOS system for every tool choice, with
+            # the user and the home files each tool needs. Forcing each system's drvPath at eval time fails the
+            # check on any option, assertion or overlay error; the live boot (sandy) is run by hand,
+            # see README.
+            sandbox-eval =
+              let
+                evalWith =
+                  tools:
+                  nixpkgs.lib.nixosSystem {
+                    modules = [
+                      self.nixosModules.sandbox
+                      {
+                        sandbox.tools = tools;
+                        nixpkgs.hostPlatform = system;
+                        boot.loader.grub.enable = false;
+                        fileSystems."/" = {
+                          device = "/dev/null";
+                          fsType = "ext4";
+                        };
+                        system.stateVersion = "24.05";
+                      }
+                    ];
+                  };
+                claudeOnly = evalWith [ "claude" ];
+                all = evalWith [
+                  "claude"
+                  "opencode"
+                  "codex"
+                ];
+                rulesOf = sys: lib.concatStringsSep "\n" sys.config.systemd.tmpfiles.rules;
+                has = sys: path: lib.hasInfix "/home/user/${path} " (rulesOf sys);
+                ok =
+                  builtins.all (path: has all path) [
+                    ".claude.json"
+                    ".claude/settings.json"
+                    ".config/opencode/opencode.json"
+                    ".codex/config.toml"
+                  ]
+                  # an ordinary account with a home, owned by it
+                  && all.config.users.users.user.isNormalUser
+                  && all.config.users.users.user.home == "/home/user"
+                  # a tool that is not selected leaves no config behind
+                  && !(has claudeOnly ".codex/config.toml")
+                  && !(has claudeOnly ".config/opencode/opencode.json");
+                systems' = [
+                  claudeOnly
+                  (evalWith [ "opencode" ])
+                  (evalWith [ "codex" ])
+                  all
+                ];
+              in
+              assert ok;
+              pkgs.writeText "sandbox-eval" (
+                builtins.unsafeDiscardStringContext (
+                  lib.concatMapStringsSep "\n" (sys: sys.config.system.build.toplevel.drvPath) systems'
+                )
+              );
+
+          }
+          (import ./checks/t3.nix {
+            inherit
+              self
+              nixpkgs
+              lib
+              system
+              pkgs
+              stubSystem
+              get
+              evalFails
+              ;
+          })
+          (import ./checks/hooks.nix { inherit lib pkgs; })
+          (import ./checks/tools.nix {
+            inherit
+              nixpkgs
+              lib
+              system
+              pkgs
+              ;
+          })
+          (import ./checks/meta.nix { inherit lib pkgs; })
+        ]
       );
 
       # Live boot test for nixosModules.sandbox (needs sandy, vfkit or qemu; not run in CI).

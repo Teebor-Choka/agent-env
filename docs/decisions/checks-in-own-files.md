@@ -13,6 +13,12 @@ wiring meant scrolling past every suite.
 `checks/tools.nix` (packaged tools) and `checks/meta.nix`, merged into `checks.<system>`.
 
 **Consequences.** A move must keep every `checks.*` and `packages.*` derivation path identical on
-both Linux systems; compare `nix eval --raw .#checks.<sys>.<name>.drvPath` before and after.
-`suites-wired` fails when a `tests/*-suite.*` or `.mjs` file is not referenced by `flake.nix` or
-`checks/`, so a new suite cannot go unrun. Path literals in `checks/` start with `../`.
+both Linux systems; compare `nix eval --raw .#checks.<sys>.<name>.drvPath` before and after. Path
+literals in `checks/` start with `../`. Two guards keep the split honest:
+
+- The groups merge through `disjointUnion`, so a check name defined in two groups fails at eval
+  instead of one silently replacing the other.
+- `suites-wired` fails when a `.sh`, `.mjs` or `.bats` file under `tests/` (fixtures excluded) has
+  no `tests/<path>` reference, or no reference to a directory above it, in the non-comment text of
+  `flake.nix` or `checks/*.nix`. It has its own logic cases for substring, comment and directory
+  matches. It checks that a reference exists, not that the reference runs the file.

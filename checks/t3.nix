@@ -1,6 +1,6 @@
 # checks/t3.nix
 # The t3-connect checks: module eval proofs (guest, host, delegator, sandbox) and the script suites.
-# Stub helpers come from checks/helpers.nix.
+# The stub helpers (stubSystem, get, evalFails) are defined in flake.nix and passed in.
 {
   self,
   nixpkgs,
