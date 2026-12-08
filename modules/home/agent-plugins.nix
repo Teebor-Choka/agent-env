@@ -40,7 +40,22 @@ let
     ;
   cfg = config.home.agentPlugins;
   agentLib = import ./agent-plugins-lib.nix { inherit lib; };
+  antigravityLib = import ./antigravity-plugin-lib.nix { inherit lib pkgs; };
   plugins = concatMap (m: agentLib.normalize { inherit (m) src exclude; }) cfg.marketplaces;
+
+  antigravityClosure =
+    p:
+    antigravityLib.mkPlugin {
+      inherit (p)
+        name
+        description
+        version
+        author
+        skills
+        hooks
+        ;
+      src = p.root;
+    };
 
   # Skills-mode plugins have no directory of their own: build one that links the skill dirs.
   closure =
@@ -183,6 +198,22 @@ in
         `claudePlugins`: these are baked into the function and need a rebuild and a new shell.
       '';
     };
+
+    antigravity = mkEnableOption ''
+      delivering plugins natively to Antigravity (~/.gemini/config/plugins/<name>, shared by
+      Antigravity CLI, App and IDE). Each plugin closure gets `.antigravity-plugin/plugin.json`,
+      Antigravity-translated `agents/*.md`, `commands/*.md` converted to skills, and
+      `<plugin-root>/hooks.json` backed by antigravity-adapter.mjs'';
+
+    antigravityPlugins = mkOption {
+      type = types.attrsOf types.str;
+      default = { };
+      description = ''
+        Plugin name to Antigravity-valid plugin dir (a store path). Linked at
+        `~/.gemini/config/plugins/<name>` when `home.agentPlugins.antigravity` is enabled.
+        Attrsets merge, so a module that wires its own plugin (home.swePlugin) adds its dir here.
+      '';
+    };
   };
 
   config = mkMerge [
@@ -266,6 +297,18 @@ in
           p: mapAttrsToList (n: path: nameValuePair "${skillsRel}/${n}" { source = path; }) p.skills
         ) plugins
       );
+    })
+
+    (mkIf (cfg.enable && cfg.antigravity) {
+      home.agentPlugins.antigravityPlugins = listToAttrs (
+        map (p: nameValuePair p.name (toString (antigravityClosure p))) plugins
+      );
+    })
+
+    (mkIf (cfg.antigravity && cfg.antigravityPlugins != { }) {
+      home.file = mapAttrs' (
+        n: path: nameValuePair ".gemini/config/plugins/${n}" { source = path; }
+      ) cfg.antigravityPlugins;
     })
   ];
 }

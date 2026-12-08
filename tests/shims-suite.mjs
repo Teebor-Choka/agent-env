@@ -7,6 +7,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { claudeToolName, toPayload, runHook } from "../modules/hooks-runtime/hook-core.mjs";
 import { ompExtension, piExtension } from "../modules/hooks-runtime/adapters.mjs";
+import { translateInput, translateOutput } from "../modules/hooks-runtime/antigravity-adapter.mjs";
 
 let failed = 0;
 const eq = (label, want, got) => {
@@ -339,6 +340,120 @@ eq("the default timeout is 60 s", 60000, (await import("../modules/hooks-runtime
   for (let i = 0; i < 3; i++) await pi.h.tool_call({ toolName: "bash", input: {} });
   globalThis.RegExp = R;
   eq("no regex is built while handling calls", atStart, built);
+}
+
+// --- Antigravity command-hook adapter (unit + live subprocess stdin/stdout) ---
+{
+  const adapterPath = join(dirname(fileURLToPath(import.meta.url)), "../modules/hooks-runtime/antigravity-adapter.mjs");
+  const runAdapter = (args, stdinObj, cwd = dir) => {
+    const res = spawnSync(process.execPath, [adapterPath, ...args], {
+      cwd,
+      input: JSON.stringify(stdinObj),
+      encoding: "utf8",
+    });
+    return { status: res.status, stdout: JSON.parse(res.stdout), stderr: res.stderr };
+  };
+
+  eq("antigravity run_command maps to Bash with command",
+    { hook_event_name: "PreToolUse", session_id: "c1", cwd: "/repo", tool_name: "Bash", tool_input: { CommandLine: "git status", command: "git status" } },
+    translateInput("tool.before", { conversationId: "c1", cwd: "/repo", toolCall: { name: "run_command", args: { CommandLine: "git status" } } }));
+  eq("antigravity edit_file maps to Edit with file_path/old_string/new_string",
+    { hook_event_name: "PreToolUse", session_id: "c1", cwd: "/repo", tool_name: "Edit", tool_input: { Path: "/repo/a.txt", Target: "a", Replacement: "b", file_path: "/repo/a.txt", old_string: "a", new_string: "b" } },
+    translateInput("tool.before", { conversationId: "c1", cwd: "/repo", toolCall: { name: "edit_file", args: { Path: "/repo/a.txt", Target: "a", Replacement: "b" } } }));
+  eq("antigravity ask maps natively to decision: ask",
+    { decision: "ask", reason: "sure?" },
+    translateOutput("tool.before", "block", "run_command", {}, { deny: true, asked: true, reason: "needs confirmation: sure?" }));
+  eq("antigravity updatedInput reverse-maps command -> CommandLine",
+    { decision: "allow", overwrite: { CommandLine: "echo ok" } },
+    translateOutput("tool.before", "block", "run_command", {}, { updatedInput: { command: "echo ok" } }));
+
+  const wsDir = join(dir, "workspace");
+  mkdirSync(wsDir, { recursive: true });
+  const pwdScript = script("check-cwd", `cat > ${seen}; printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"cwd=%s dir=%s"}}' "$PWD" "$CLAUDE_PROJECT_DIR"`);
+
+  const dRes = runAdapter(["--event", "tool.before", "--enforce", "block", "--id", "g1", "--script", "./deny2"], {
+    conversationId: "c1", cwd: wsDir, toolCall: { name: "run_command", args: { CommandLine: "git push --force" } },
+  });
+  eq("adapter: exit-2 block exits 0 with decision: deny", { status: 0, stdout: { decision: "deny", reason: "no force push" } }, { status: dRes.status, stdout: dRes.stdout });
+
+  const wRes = runAdapter(["--event", "tool.before", "--enforce", "warn", "--id", "g2", "--script", "./deny2"], {
+    conversationId: "c1", cwd: wsDir, toolCall: { name: "run_command", args: { CommandLine: "x" } },
+  });
+  eq("adapter: warn hook does not hard-block", { status: 0, stdout: { decision: "allow", reason: "no force push" } }, { status: wRes.status, stdout: wRes.stdout });
+
+  const aRes = runAdapter(["--event", "tool.before", "--enforce", "warn", "--id", "g3", "--script", "./askwarn"], {
+    conversationId: "c1", cwd: wsDir, toolCall: { name: "run_command", args: { CommandLine: "x" } },
+  });
+  eq("adapter: ask decision maps to decision: ask", { status: 0, stdout: { decision: "ask", reason: "sure?" } }, { status: aRes.status, stdout: aRes.stdout });
+
+  const sRes = runAdapter(["--event", "session.start", "--enforce", "warn", "--id", "boot", "--script", "./check-cwd"], {
+    conversationId: "c1", cwd: wsDir,
+  });
+  eq("adapter: SessionStart injects systemMessage with child cwd=workspace",
+    { status: 0, stdout: { injectSteps: [{ systemMessage: { systemMessage: `cwd=${wsDir} dir=${wsDir}` } }] } },
+    { status: sRes.status, stdout: sRes.stdout });
+
+  const p0 = runAdapter(["--event", "prompt.submit", "--enforce", "warn", "--id", "p", "--script", "./context"], {
+    conversationId: "c1", cwd: wsDir, invocationNum: 0, lastUserInput: "hello",
+  });
+  eq("adapter: PreInvocation invocationNum=0 injects context",
+    { status: 0, stdout: { injectSteps: [{ systemMessage: { systemMessage: "use the graph" } }] } },
+    { status: p0.status, stdout: p0.stdout });
+
+  const p1 = runAdapter(["--event", "prompt.submit", "--enforce", "warn", "--id", "p", "--script", "./context"], {
+    conversationId: "c1", cwd: wsDir, invocationNum: 1, lastUserInput: "hello",
+  });
+  eq("adapter: PreInvocation invocationNum>0 is debounced to {}", { status: 0, stdout: {} }, { status: p1.status, stdout: p1.stdout });
+
+  const stopRes = runAdapter(["--event", "stop", "--enforce", "block", "--id", "st", "--script", "./deny2"], {
+    conversationId: "c1", cwd: wsDir, continuationActive: false,
+  });
+  eq("adapter: Stop block maps to decision: continue", { status: 0, stdout: { decision: "continue", reason: "no force push" } }, { status: stopRes.status, stdout: stopRes.stdout });
+
+  const stopCont = runAdapter(["--event", "stop", "--enforce", "block", "--id", "st", "--script", "./deny2"], {
+    conversationId: "c1", cwd: wsDir, continuationActive: true,
+  });
+  eq("adapter: Stop skips continue when continuationActive is true", { status: 0, stdout: {} }, { status: stopCont.status, stdout: stopCont.stdout });
+
+  // Additional tool translations + error/edge cases
+  eq("antigravity read_file maps Path/StartLine/EndLine to file_path/offset/limit",
+    { hook_event_name: "PreToolUse", session_id: "c1", cwd: "/repo", tool_name: "Read", tool_input: { Path: "/repo/a", StartLine: 10, EndLine: 29, file_path: "/repo/a", offset: 10, limit: 20 } },
+    translateInput("tool.before", { conversationId: "c1", cwd: "/repo", toolCall: { name: "read_file", args: { Path: "/repo/a", StartLine: 10, EndLine: 29 } } }));
+  eq("antigravity write_file/invoke_subagent/send_message map cleanly",
+    ["Write", "/repo/b", "Agent", "research", "SendMessage", "peer-1"],
+    [
+      translateInput("tool.before", { cwd: "/repo", toolCall: { name: "write_file", args: { Path: "/repo/b", Content: "hi" } } }).tool_name,
+      translateInput("tool.before", { cwd: "/repo", toolCall: { name: "write_file", args: { Path: "/repo/b", Content: "hi" } } }).tool_input.file_path,
+      translateInput("tool.before", { cwd: "/repo", toolCall: { name: "invoke_subagent", args: { TypeName: "research", Role: "R", Prompt: "P" } } }).tool_name,
+      translateInput("tool.before", { cwd: "/repo", toolCall: { name: "invoke_subagent", args: { TypeName: "research", Role: "R", Prompt: "P" } } }).tool_input.subagent_type,
+      translateInput("tool.before", { cwd: "/repo", toolCall: { name: "send_message", args: { Recipient: "peer-1", Message: "hi" } } }).tool_name,
+      translateInput("tool.before", { cwd: "/repo", toolCall: { name: "send_message", args: { Recipient: "peer-1", Message: "hi" } } }).tool_input.to,
+    ]);
+  eq("antigravity edit_file updatedInput reverse-maps file_path/old_string/new_string",
+    { decision: "allow", overwrite: { Path: "/repo/x", Target: "a", Replacement: "b" } },
+    translateOutput("tool.before", "block", "edit_file", {}, { updatedInput: { file_path: "/repo/x", old_string: "a", new_string: "b" } }));
+  eq("antigravity PostToolUse always returns {}", {},
+    translateOutput("tool.after", "block", "run_command", {}, { deny: true, reason: "ignored" }));
+  eq("antigravity PreInvocation block returns errorMessage + terminate",
+    { injectSteps: [{ errorMessage: { userMessage: "nope" } }], terminationBehavior: "terminate" },
+    translateOutput("prompt.submit", "block", "", {}, { deny: true, reason: "nope" }));
+
+  const crashBlock = runAdapter(["--event", "tool.before", "--enforce", "block", "--id", "cb", "--script", "./crash"], {
+    conversationId: "c1", cwd: wsDir, toolCall: { name: "run_command", args: { CommandLine: "x" } },
+  });
+  eq("adapter: crashing block hook fails open with {} and warns on stderr",
+    [0, {}, true],
+    [crashBlock.status, crashBlock.stdout, crashBlock.stderr.includes("agent-env hook cb:")]);
+
+  const crashWarn = runAdapter(["--event", "tool.before", "--enforce", "warn", "--id", "cw", "--script", "./crash"], {
+    conversationId: "c1", cwd: wsDir, toolCall: { name: "run_command", args: { CommandLine: "x" } },
+  });
+  eq("adapter: crashing warn hook fails open silently", [0, {}, ""], [crashWarn.status, crashWarn.stdout, crashWarn.stderr]);
+
+  const badJson = spawnSync(process.execPath, [adapterPath, "--event", "tool.before", "--enforce", "block", "--script", "./deny2"], {
+    cwd: dir, input: "{not json", encoding: "utf8",
+  });
+  eq("adapter: malformed stdin fails open with {}", [0, {}], [badJson.status, JSON.parse(badJson.stdout)]);
 }
 
 rmSync(dir, { recursive: true, force: true });

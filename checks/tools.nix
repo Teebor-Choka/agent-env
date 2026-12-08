@@ -137,4 +137,108 @@
       test -x ${statusline}/bin/claude-statusline
       touch "$out"
     '';
+
+  # agentic.codebaseMemory.antigravity: registers codebase-memory-mcp in ~/.gemini/config/mcp_config.json
+  # only when the flag is on, and handles missing, 0-byte, existing, idempotent and symlinked files.
+  antigravity-mcp =
+    let
+      fakeSelf = {
+        overlays.default = _: _: { };
+        homeModules.agentic = { };
+      };
+      fakePkgs = pkgs // {
+        codebase-memory-mcp = pkgs.emptyDirectory;
+      };
+      hmLib = lib // {
+        hm.dag.entryAfter = after: data: { inherit after data; };
+      };
+      evalWith =
+        antigravity:
+        lib.evalModules {
+          specialArgs = {
+            pkgs = fakePkgs;
+            lib = hmLib;
+          };
+          modules = [
+            (import ../modules/agentic.nix {
+              self = fakeSelf;
+              isLinuxHost = true;
+            })
+            {
+              options.assertions = lib.mkOption {
+                type = lib.types.listOf lib.types.attrs;
+                default = [ ];
+              };
+              options.nixpkgs.overlays = lib.mkOption {
+                type = lib.types.listOf lib.types.unspecified;
+                default = [ ];
+              };
+              options.environment.systemPackages = lib.mkOption {
+                type = lib.types.listOf lib.types.package;
+                default = [ ];
+              };
+              options.environment.shellInit = lib.mkOption {
+                type = lib.types.lines;
+                default = "";
+              };
+              options.environment.interactiveShellInit = lib.mkOption {
+                type = lib.types.lines;
+                default = "";
+              };
+              options.systemd.services = lib.mkOption {
+                type = lib.types.attrsOf lib.types.unspecified;
+                default = { };
+              };
+              options.home-manager.sharedModules = lib.mkOption {
+                type = lib.types.listOf lib.types.unspecified;
+                default = [ ];
+              };
+              options.home-manager.users = lib.mkOption {
+                type = lib.types.attrsOf (
+                  lib.types.submoduleWith {
+                    specialArgs = {
+                      lib = hmLib;
+                      pkgs = fakePkgs;
+                    };
+                    modules = [
+                      {
+                        options.home.activation = lib.mkOption {
+                          type = lib.types.attrsOf lib.types.attrs;
+                          default = { };
+                        };
+                      }
+                    ];
+                  }
+                );
+                default = { };
+              };
+              config.agentic = {
+                user = "t";
+                codebaseMemory = {
+                  enable = true;
+                  inherit antigravity;
+                };
+              };
+            }
+          ];
+        };
+      offAct = (evalWith false).config.home-manager.users.t.home.activation;
+      onAct = (evalWith true).config.home-manager.users.t.home.activation;
+      scriptFile = pkgs.writeText "antigravity-mcp-act.sh" onAct.antigravityMcpCodebaseMemory.data;
+    in
+    assert lib.assertMsg (
+      !(offAct ? antigravityMcpCodebaseMemory)
+    ) "codebaseMemory.antigravity=false must not add antigravityMcpCodebaseMemory";
+    pkgs.runCommand "antigravity-mcp"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.jq
+          pkgs.coreutils
+        ];
+      }
+      ''
+        bash ${../tests/antigravity-mcp-suite.sh} ${scriptFile}
+        touch "$out"
+      '';
 }

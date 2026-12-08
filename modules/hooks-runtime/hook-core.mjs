@@ -25,6 +25,14 @@ const CLAUDE_TOOL = {
   subagent: "Agent",
   ask: "AskUserQuestion",
   question: "AskUserQuestion",
+  run_command: "Bash",
+  read_file: "Read",
+  edit_file: "Edit",
+  write_file: "Write",
+  invoke_subagent: "Agent",
+  ask_question: "AskUserQuestion",
+  send_message: "SendMessage",
+  schedule: "ScheduleWakeup",
 };
 
 // tool_input is passed through UNTRANSLATED. omp and Pi edit and search tools use their own field names, so a
@@ -50,11 +58,14 @@ const CONFIRM = "needs confirmation: ";
 // Run the script in its own process group (so a timeout also reaches children that hold the pipes) and
 // collect { status, signal, stdout, stderr, error, timedOut, overflow }. A broken stdin pipe (a hook that
 // answers without reading a large payload) is ignored: the exit status and stdout decide.
-function exec(script, input, timeoutMs) {
+function exec(script, input, timeoutMs, opts = {}) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(script, [], { stdio: ["pipe", "pipe", "pipe"], detached: true });
+      const spawnOpts = { stdio: ["pipe", "pipe", "pipe"], detached: true };
+      if (opts.cwd) spawnOpts.cwd = opts.cwd;
+      if (opts.env) spawnOpts.env = opts.env;
+      child = spawn(script, [], spawnOpts);
     } catch (error) {
       resolve({ error });
       return;
@@ -110,9 +121,9 @@ function exec(script, input, timeoutMs) {
   });
 }
 
-export async function runHook({ script, payload, timeoutMs }) {
+export async function runHook({ script, payload, timeoutMs, cwd, env }) {
   const ms = Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
-  const r = await exec(script, JSON.stringify(payload), ms);
+  const r = await exec(script, JSON.stringify(payload), ms, { cwd, env });
   if (r.error) return { unrunnable: r.error.code ?? String(r.error.message) };
   if (r.timedOut) return { failed: `timed out after ${ms / 1000}s` };
   if (r.overflow) return { failed: "output over 16 MiB" };

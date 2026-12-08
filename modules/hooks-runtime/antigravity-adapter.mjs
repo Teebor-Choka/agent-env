@@ -1,0 +1,238 @@
+// Antigravity command-hook adapter over hook-core.mjs.
+//
+// Antigravity runs plugin command hooks synchronously with cwd = <plugin-root>, passes camelCase
+// protojson on stdin, and parses stdout strictly as protojson (exit 0 required; non-zero exits
+// fail open). This adapter translates Antigravity's stdin payload into the Claude-shaped payload
+// that shared hook scripts expect, runs the script with cwd/CLAUDE_PROJECT_DIR set to the user's
+// workspace directory, and translates the script's decision back to Antigravity's strict schema.
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { claudeToolName, runHook } from "./hook-core.mjs";
+
+const CONFIRM_PREFIX = "needs confirmation: ";
+
+const stripConfirm = (reason) =>
+  typeof reason === "string" && reason.startsWith(CONFIRM_PREFIX)
+    ? reason.slice(CONFIRM_PREFIX.length)
+    : reason;
+
+const EVENT_TO_CLAUDE = {
+  "session.start": "SessionStart",
+  "prompt.submit": "UserPromptSubmit",
+  "tool.before": "PreToolUse",
+  "tool.after": "PostToolUse",
+  stop: "Stop",
+};
+
+export function translateToolInput(nativeToolName, rawArgs) {
+  const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {};
+  switch (nativeToolName) {
+    case "run_command":
+      return { ...args, command: args.CommandLine ?? args.command ?? "" };
+    case "read_file": {
+      const out = { ...args, file_path: args.Path ?? args.file_path ?? "" };
+      if (Number.isInteger(args.StartLine)) out.offset = args.StartLine;
+      if (Number.isInteger(args.StartLine) && Number.isInteger(args.EndLine) && args.EndLine >= args.StartLine) {
+        out.limit = args.EndLine - args.StartLine + 1;
+      }
+      return out;
+    }
+    case "edit_file":
+      return {
+        ...args,
+        file_path: args.Path ?? args.file_path ?? "",
+        old_string: args.Target ?? args.old_string ?? "",
+        new_string: args.Replacement ?? args.new_string ?? "",
+      };
+    case "write_file":
+      return {
+        ...args,
+        file_path: args.Path ?? args.file_path ?? "",
+        content: args.Content ?? args.content ?? "",
+      };
+    case "invoke_subagent":
+      return {
+        ...args,
+        prompt: args.Prompt ?? args.prompt ?? "",
+        subagent_type: args.TypeName ?? args.subagent_type ?? "",
+        description: args.Role ?? args.description ?? "",
+      };
+    case "send_message":
+      return {
+        ...args,
+        to: args.Recipient ?? args.to ?? "",
+        message: args.Message ?? args.message ?? "",
+      };
+    default:
+      return { ...args };
+  }
+}
+
+export function reverseToolInput(nativeToolName, updatedInput) {
+  if (!updatedInput || typeof updatedInput !== "object" || Array.isArray(updatedInput)) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(updatedInput)) {
+    if (nativeToolName === "run_command" && k === "command") {
+      out.CommandLine = v;
+    } else if ((nativeToolName === "read_file" || nativeToolName === "edit_file" || nativeToolName === "write_file") && k === "file_path") {
+      out.Path = v;
+    } else if (nativeToolName === "edit_file" && k === "old_string") {
+      out.Target = v;
+    } else if (nativeToolName === "edit_file" && k === "new_string") {
+      out.Replacement = v;
+    } else if (nativeToolName === "write_file" && k === "content") {
+      out.Content = v;
+    } else {
+      out[k] = v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function translateInput(event, agyPayload = {}) {
+  const cwd = agyPayload.cwd || agyPayload.workspacePaths?.[0] || process.cwd();
+  const base = {
+    hook_event_name: EVENT_TO_CLAUDE[event] ?? event,
+    session_id: agyPayload.conversationId ?? "",
+    cwd,
+  };
+  if (typeof agyPayload.transcriptPath === "string" && agyPayload.transcriptPath) {
+    base.transcript_path = agyPayload.transcriptPath;
+  }
+  if (event === "tool.before" || event === "tool.after") {
+    const nativeTool = agyPayload.toolCall?.name ?? "";
+    const out = {
+      ...base,
+      tool_name: claudeToolName(nativeTool),
+      tool_input: translateToolInput(nativeTool, agyPayload.toolCall?.args),
+    };
+    if (event === "tool.after" && typeof agyPayload.error === "string" && agyPayload.error) {
+      out.tool_error = agyPayload.error;
+    }
+    return out;
+  }
+  if (event === "session.start") {
+    return { ...base, source: "startup" };
+  }
+  if (event === "prompt.submit") {
+    return { ...base, prompt: agyPayload.lastUserInput ?? "" };
+  }
+  if (event === "stop") {
+    return { ...base, stop_hook_active: Boolean(agyPayload.continuationActive) };
+  }
+  return base;
+}
+
+export function translateOutput(event, enforce, nativeToolName, agyPayload, hookResult) {
+  if (!hookResult || typeof hookResult !== "object") return {};
+  if (event === "tool.before") {
+    if (hookResult.asked) {
+      return { decision: "ask", reason: stripConfirm(hookResult.reason) || "Hook requires confirmation." };
+    }
+    if (hookResult.deny) {
+      if (enforce === "block") return { decision: "deny", reason: hookResult.reason };
+      return { decision: "allow", reason: hookResult.reason };
+    }
+    const overwrite = reverseToolInput(nativeToolName, hookResult.updatedInput);
+    if (overwrite) {
+      const out = { decision: "allow", overwrite };
+      if (hookResult.additionalContext) out.reason = hookResult.additionalContext;
+      return out;
+    }
+    if (hookResult.additionalContext) {
+      return { decision: "allow", reason: hookResult.additionalContext };
+    }
+    return {};
+  }
+  if (event === "tool.after") {
+    return {};
+  }
+  if (event === "session.start") {
+    if (hookResult.additionalContext) {
+      return { injectSteps: [{ systemMessage: { systemMessage: hookResult.additionalContext } }] };
+    }
+    return {};
+  }
+  if (event === "prompt.submit") {
+    if (hookResult.deny && enforce === "block") {
+      return {
+        injectSteps: [{ errorMessage: { userMessage: hookResult.reason } }],
+        terminationBehavior: "terminate",
+      };
+    }
+    if (hookResult.additionalContext) {
+      return { injectSteps: [{ systemMessage: { systemMessage: hookResult.additionalContext } }] };
+    }
+    return {};
+  }
+  if (event === "stop") {
+    if (hookResult.deny && enforce === "block" && !agyPayload?.continuationActive) {
+      return { decision: "continue", reason: hookResult.reason };
+    }
+    return {};
+  }
+  return {};
+}
+
+function parseArgs(argv) {
+  const out = { enforce: "warn" };
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    const v = argv[i + 1];
+    if (k === "--event" && v) { out.event = v; i++; }
+    else if (k === "--enforce" && v) { out.enforce = v; i++; }
+    else if (k === "--script" && v) { out.script = v; i++; }
+    else if (k === "--id" && v) { out.id = v; i++; }
+    else if (k === "--timeout" && v) { out.timeout = Number(v); i++; }
+  }
+  return out;
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (!args.event || !args.script) {
+    process.stdout.write("{}\n");
+    return;
+  }
+  let agyPayload = {};
+  try {
+    const raw = await readStdin();
+    if (raw.trim()) agyPayload = JSON.parse(raw);
+  } catch {
+    process.stdout.write("{}\n");
+    return;
+  }
+  // PreInvocation fires before every model call in a turn; turn-level prompt hooks run once at invocation 0.
+  if (args.event === "prompt.submit" && (agyPayload.invocationNum ?? 0) !== 0) {
+    process.stdout.write("{}\n");
+    return;
+  }
+  const scriptPath = resolve(process.cwd(), args.script);
+  const workspaceCwd = agyPayload.cwd || agyPayload.workspacePaths?.[0] || process.cwd();
+  const payload = translateInput(args.event, agyPayload);
+  const timeoutMs = Number.isInteger(args.timeout) && args.timeout > 0 ? args.timeout * 1000 : undefined;
+  const r = await runHook({
+    script: scriptPath,
+    payload,
+    timeoutMs,
+    cwd: workspaceCwd,
+    env: { ...process.env, CLAUDE_PROJECT_DIR: workspaceCwd },
+  });
+  if ((r.unrunnable || r.failed) && args.enforce === "block") {
+    const why = r.unrunnable ? `cannot run ${scriptPath} (${r.unrunnable})` : `${scriptPath} ${r.failed}`;
+    process.stderr.write(`agent-env hook ${args.id || args.script}: ${why}; its block gate did not run\n`);
+  }
+  const nativeTool = agyPayload.toolCall?.name ?? "";
+  const out = translateOutput(args.event, args.enforce, nativeTool, agyPayload, r);
+  process.stdout.write(`${JSON.stringify(out)}\n`);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  await main();
+}
