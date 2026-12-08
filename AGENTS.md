@@ -10,7 +10,8 @@ built the way it is.
 
 | Path | Purpose |
 |------|---------|
-| `flake.nix` | uv2nix wiring: loads the workspace, builds the python package set, exposes `packages.{aarch64-linux,x86_64-linux}.{default,agentic-tools,t3-link-vm,t3-unlink-vm,t3-run-vm}` and `packages.x86_64-linux.t3-connect-host-test` |
+| `flake.nix` | uv2nix wiring: loads the workspace, builds the python package set, exposes `packages.{aarch64-linux,x86_64-linux}.{default,agentic-tools,t3-link-vm,t3-unlink-vm,t3-run-vm}` and `packages.x86_64-linux.t3-connect-host-test`; merges the check groups below |
+| `checks/{t3,hooks,tools,meta}.nix` | The `checks.<system>` groups: t3-connect, hooks and settings, packaged tools, and `suites-wired` (fails on a `tests/*-suite.*` or `.mjs` file no check references) |
 | `modules/agentic.nix` | The environment module, exported as `nixosModules.agentic` and `darwinModules.agentic` (platform fixed per export) |
 | `modules/sandbox.nix` | `nixosModules.sandbox`: a basic `user@sandbox` (an ordinary account with a minimal home, the chosen harnesses, a DynamicUser proxy; no home-manager) |
 | `modules/t3-connect/` | The t3-connect layer (`docs/decisions/t3-connect-layer.md`): `guest.nix` (`nixosModules.t3-connect`), `host.nix` (`nixosModules.t3-connect-host`, the one module that knows about a bridge and a firewall), `delegator.nix` (`homeModules.t3-connect-delegator`), `sandbox.nix` (`nixosModules.t3-sandbox`, the one-import guest: `sandbox` plus `t3-connect`), `link-vm.nix` (`t3-link-vm`) |
@@ -28,7 +29,7 @@ built the way it is.
 | `modules/home/claude-settings.nix`, `claude-settings-merge.sh`, `tests/settings-merge-suite.sh` | `home.claudeSettings` (opt-in): merge declared top-level keys over the live `~/.claude/settings.json` (a real file; undeclared keys survive, `hooks` merge by event, a corrupt file moves to `.bak-<n>`, secret names are refused as targets); `hooksFromPlugins` renders plugin hooks into it (off: `--plugin-dir` plugins already fire their own); run as `checks.<system>.settings-merge` |
 | `tests/e2e/render.sh`, `tests/e2e/render.bats`, `tests/fixtures/e2e/` | Render plugin roots into a scratch Claude config (`plugin-dirs` copies, `agents`/`commands`/`output-styles` union, `settings.json` hooks union) and the smoke test over a fixture marketplace; run as `checks.<system>.e2e-render`, or `E2E_PLUGIN_ROOTS=a:b bats tests/e2e` for real roots |
 | `tests/context-mode-suite.sh` | The packaged plugin: store node in every command, the real hook and MCP server run (`checks.<system>.context-mode`) |
-| `flake.nix` (`checks.<system>.context-mode-option`) | `home.contextMode.replaceTriggerBytes` reaches settings.json `env` as `CTX_REPLACE_TRIGGER_BYTES`, keeps other env keys, adds nothing when unset, rejects zero |
+| `checks/tools.nix` (`checks.<system>.context-mode-option`) | `home.contextMode.replaceTriggerBytes` reaches settings.json `env` as `CTX_REPLACE_TRIGGER_BYTES`, keeps other env keys, adds nothing when unset, rejects zero |
 | `tests/cbm-heal-suite.sh` | The watchdog against stub binaries, run as `checks.<system>.cbm-heal` |
 | `tests/t3-link-vm.sh`, `tests/t3-unlink-vm.sh`, `tests/t3-connect-host-vm.nix` | the `t3-link-vm` and `t3-unlink-vm` suites (`checks.<system>.t3-link-vm`) and the two-VM proof of the host rules (`packages.x86_64-linux.t3-connect-host-test`, needs KVM, never in CI) |
 | `pyproject.toml` | Pins the package version (the only "dependency" this project has) |
