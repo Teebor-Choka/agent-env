@@ -298,6 +298,7 @@
             get
             ;
         }
+        // import ./checks/meta.nix { inherit lib pkgs; }
       );
 
       # Live boot test for nixosModules.sandbox (needs sandy, vfkit or qemu; not run in CI).
