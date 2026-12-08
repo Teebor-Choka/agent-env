@@ -1,0 +1,140 @@
+# checks/tools.nix
+# Packaged tools: the codebase-memory watchdog, the context-mode plugin and its option, the statusline.
+{
+  nixpkgs,
+  lib,
+  system,
+  pkgs,
+}:
+{
+  # The cbm-heal watchdog (agentic.codebaseMemory): restarts the codebase-memory-mcp daemon on the
+  # -32001 wedge error only, and exits quietly when the server is not installed. Runs the packaged
+  # script against stub binaries. See tests/cbm-heal-suite.sh.
+  cbm-heal =
+    let
+      cbmHeal = import ../modules/cbm-heal.nix { inherit pkgs; };
+    in
+    pkgs.runCommand "cbm-heal" { nativeBuildInputs = [ pkgs.bash ]; } ''
+      bash ${../tests/cbm-heal-suite.sh} ${cbmHeal}/bin/cbm-heal
+      touch "$out"
+    '';
+
+  # The packaged context-mode plugin (home.contextMode): store node in every command, the real
+  # hook and MCP server run. See tests/context-mode-suite.sh.
+  context-mode =
+    let
+      # ELv2 is an unfree license in nixpkgs: allow this one package, nothing else.
+      unfreePkgs = import nixpkgs {
+        inherit system;
+        config.allowUnfreePredicate = p: lib.getName p == "context-mode-plugin";
+      };
+      plugin = import ../modules/context-mode.nix { pkgs = unfreePkgs; };
+    in
+    pkgs.runCommand "context-mode"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.jq
+          pkgs.coreutils
+        ];
+      }
+      ''
+        bash ${../tests/context-mode-suite.sh} ${plugin} ${pkgs.nodejs_24}/bin/node
+        touch "$out"
+      '';
+
+  # home.contextMode.replaceTriggerBytes: the option reaches settings.json's env as
+  # CTX_REPLACE_TRIGGER_BYTES, leaves other env keys alone and adds nothing when unset. Evaluated
+  # with stubs for the two options it touches (this flake has no home-manager input). A failed
+  # evaluation is reported as "eval-error", so a missing option fails an assertion, not the build.
+  context-mode-option =
+    let
+      stubs = {
+        options.home.agentPlugins.claudePlugins = lib.mkOption {
+          type = lib.types.attrsOf lib.types.str;
+          default = { };
+        };
+        options.home.claudeSettings.settings = lib.mkOption {
+          type = (pkgs.formats.json { }).type;
+          default = { };
+        };
+      };
+      settingsWith =
+        extra: more:
+        (lib.evalModules {
+          specialArgs = { inherit pkgs; };
+          modules = [
+            ../modules/home/context-mode.nix
+            stubs
+            {
+              config.home.contextMode = {
+                enable = true;
+                package = pkgs.emptyDirectory;
+              }
+              // extra;
+            }
+          ]
+          ++ more;
+        }).config.home.claudeSettings.settings;
+      result =
+        x:
+        let
+          t = builtins.tryEval (builtins.toJSON x);
+        in
+        if t.success then builtins.fromJSON t.value else "eval-error";
+      cases = {
+        unset = result (settingsWith { } [ ]);
+        set = result (settingsWith { replaceTriggerBytes = 16384; } [ ]);
+        merged = result (
+          settingsWith { replaceTriggerBytes = 16384; } [
+            { config.home.claudeSettings.settings.env.A = "1"; }
+          ]
+        );
+        zero = result (settingsWith { replaceTriggerBytes = 0; } [ ]);
+        disabled = result (
+          settingsWith {
+            enable = false;
+            replaceTriggerBytes = 16384;
+          } [ ]
+        );
+        conflict = result (
+          settingsWith { replaceTriggerBytes = 16384; } [
+            { config.home.claudeSettings.settings.env.CTX_REPLACE_TRIGGER_BYTES = "1"; }
+          ]
+        );
+      };
+    in
+    pkgs.runCommand "context-mode-option"
+      {
+        nativeBuildInputs = [
+          pkgs.jq
+          pkgs.coreutils
+        ];
+      }
+      ''
+        fail=0
+        ok() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $2, got $3"; fail=1; fi; }
+        cases='${builtins.toJSON cases}'
+        get() { printf '%s' "$cases" | jq -c "$1"; }
+        ok "unset adds nothing to settings" '{}' "$(get .unset)"
+        ok "set reaches env as a string" '{"env":{"CTX_REPLACE_TRIGGER_BYTES":"16384"}}' "$(get .set)"
+        ok "other env keys survive" '{"env":{"A":"1","CTX_REPLACE_TRIGGER_BYTES":"16384"}}' "$(get .merged)"
+        ok "zero is rejected" '"eval-error"' "$(get .zero)"
+        ok "a disabled module adds nothing" '{}' "$(get .disabled)"
+        ok "a second value for the same key is a loud conflict" '"eval-error"' "$(get .conflict)"
+        [ "$fail" = 0 ]
+        touch "$out"
+      '';
+
+  # The Claude Code statusline (home.claudeStatusline): cost, context size, context-mode and
+  # headroom savings. The tests run the packaged script against a fake HOME.
+  claude-statusline =
+    let
+      statusline = import ../modules/claude-statusline.nix { inherit pkgs; };
+    in
+    pkgs.runCommand "claude-statusline" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 -m unittest discover -s ${../modules/claude-statusline} -p 'test_*.py'
+      test -x ${statusline}/bin/claude-statusline
+      touch "$out"
+    '';
+}
