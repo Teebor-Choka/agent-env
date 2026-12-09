@@ -448,6 +448,16 @@ eq("the default timeout is 60 s", 60000, (await import("../modules/hooks-runtime
   eq("antigravity invoke_subagent updatedInput reverse-maps model -> Model",
     { decision: "allow", overwrite: { Model: "flash", Prompt: "P", TypeName: "t", Role: "d" } },
     translateOutput("tool.before", "block", "invoke_subagent", {}, { updatedInput: { model: "flash", prompt: "P", subagent_type: "t", description: "d" } }));
+  const rt = translateInput("tool.before", { cwd: "/r", toolCall: { name: "invoke_subagent", args: { Prompt: "P", Model: "pro" } } }).tool_input;
+  eq("antigravity subagent rewrite round trip keeps the new Model and writes no empty defaults back",
+    { decision: "allow", overwrite: { Prompt: "P", Model: "flash" } },
+    translateOutput("tool.before", "block", "invoke_subagent", {}, { updatedInput: { ...rt, model: "flash" } }));
+  eq("antigravity subagent rewrite wins over a native twin that comes later",
+    "new",
+    translateOutput("tool.before", "block", "invoke_subagent", {}, { updatedInput: { model: "new", Model: "old" } }).overwrite.Model);
+  eq("antigravity subagent reverse map ignores inherited names like constructor",
+    { constructor: "x", Prompt: "P" },
+    translateOutput("tool.before", "block", "invoke_subagent", {}, { updatedInput: { prompt: "P", constructor: "x" } }).overwrite);
   script("harness-agy", `cat >/dev/null; printf '%s' "$AGENT_HARNESS" > ${envFile}`);
   runAdapter(["--event", "tool.before", "--enforce", "block", "--id", "h", "--script", "./harness-agy"], {
     conversationId: "c1", cwd: dir, toolCall: { name: "run_command", args: { CommandLine: "x" } },
