@@ -432,6 +432,12 @@ eq("the default timeout is 60 s", 60000, (await import("../modules/hooks-runtime
   eq("antigravity edit_file updatedInput reverse-maps file_path/old_string/new_string",
     { decision: "allow", overwrite: { Path: "/repo/x", Target: "a", Replacement: "b" } },
     translateOutput("tool.before", "block", "edit_file", {}, { updatedInput: { file_path: "/repo/x", old_string: "a", new_string: "b" } }));
+  eq("antigravity PreToolUse with no opinion returns an explicit allow (agy denies {})",
+    { decision: "allow" },
+    translateOutput("tool.before", "block", "run_command", {}, {}));
+  eq("antigravity PreToolUse with a non-object result returns an explicit allow",
+    { decision: "allow" },
+    translateOutput("tool.before", "block", "run_command", {}, null));
   eq("antigravity PostToolUse always returns {}", {},
     translateOutput("tool.after", "block", "run_command", {}, { deny: true, reason: "ignored" }));
   eq("antigravity PreInvocation block returns errorMessage + terminate",
@@ -441,19 +447,19 @@ eq("the default timeout is 60 s", 60000, (await import("../modules/hooks-runtime
   const crashBlock = runAdapter(["--event", "tool.before", "--enforce", "block", "--id", "cb", "--script", "./crash"], {
     conversationId: "c1", cwd: wsDir, toolCall: { name: "run_command", args: { CommandLine: "x" } },
   });
-  eq("adapter: crashing block hook fails open with {} and warns on stderr",
-    [0, {}, true],
+  eq("adapter: crashing block hook fails open with an explicit allow and warns on stderr",
+    [0, { decision: "allow" }, true],
     [crashBlock.status, crashBlock.stdout, crashBlock.stderr.includes("agent-env hook cb:")]);
 
   const crashWarn = runAdapter(["--event", "tool.before", "--enforce", "warn", "--id", "cw", "--script", "./crash"], {
     conversationId: "c1", cwd: wsDir, toolCall: { name: "run_command", args: { CommandLine: "x" } },
   });
-  eq("adapter: crashing warn hook fails open silently", [0, {}, ""], [crashWarn.status, crashWarn.stdout, crashWarn.stderr]);
+  eq("adapter: crashing warn hook fails open silently with an explicit allow", [0, { decision: "allow" }, ""], [crashWarn.status, crashWarn.stdout, crashWarn.stderr]);
 
   const badJson = spawnSync(process.execPath, [adapterPath, "--event", "tool.before", "--enforce", "block", "--script", "./deny2"], {
     cwd: dir, input: "{not json", encoding: "utf8",
   });
-  eq("adapter: malformed stdin fails open with {}", [0, {}], [badJson.status, JSON.parse(badJson.stdout)]);
+  eq("adapter: malformed stdin on PreToolUse fails open with an explicit allow", [0, { decision: "allow" }], [badJson.status, JSON.parse(badJson.stdout)]);
 }
 
 rmSync(dir, { recursive: true, force: true });

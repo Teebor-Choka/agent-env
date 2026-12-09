@@ -24,6 +24,10 @@ const EVENT_TO_CLAUDE = {
   stop: "Stop",
 };
 
+// agy denies a PreToolUse hook whose output is `{}` (empty reason), so "no opinion" must be an explicit allow.
+// Other events treat `{}` as "nothing to do".
+export const noOpinion = (event) => (event === "tool.before" ? { decision: "allow" } : {});
+
 export function translateToolInput(nativeToolName, rawArgs) {
   const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs : {};
   switch (nativeToolName) {
@@ -124,7 +128,7 @@ export function translateInput(event, agyPayload = {}) {
 }
 
 export function translateOutput(event, enforce, nativeToolName, agyPayload, hookResult) {
-  if (!hookResult || typeof hookResult !== "object") return {};
+  if (!hookResult || typeof hookResult !== "object") return noOpinion(event);
   if (event === "tool.before") {
     if (hookResult.asked) {
       return { decision: "ask", reason: stripConfirm(hookResult.reason) || "Hook requires confirmation." };
@@ -142,7 +146,7 @@ export function translateOutput(event, enforce, nativeToolName, agyPayload, hook
     if (hookResult.additionalContext) {
       return { decision: "allow", reason: hookResult.additionalContext };
     }
-    return {};
+    return noOpinion(event);
   }
   if (event === "tool.after") {
     return {};
@@ -197,7 +201,7 @@ async function readStdin() {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.event || !args.script) {
-    process.stdout.write("{}\n");
+    process.stdout.write(`${JSON.stringify(noOpinion(args.event))}\n`);
     return;
   }
   let agyPayload = {};
@@ -205,7 +209,7 @@ async function main() {
     const raw = await readStdin();
     if (raw.trim()) agyPayload = JSON.parse(raw);
   } catch {
-    process.stdout.write("{}\n");
+    process.stdout.write(`${JSON.stringify(noOpinion(args.event))}\n`);
     return;
   }
   // PreInvocation fires before every model call in a turn; turn-level prompt hooks run once at invocation 0.
