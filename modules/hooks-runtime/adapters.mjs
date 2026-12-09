@@ -9,6 +9,9 @@
 // `block` hook that cannot start (missing script, EACCES) writes one stderr line per script, so the gate
 // is not silently off. As in Claude, a `block` hook still fails open on a crash, a timeout or bad output.
 //
+// Each hook runs with AGENT_HARNESS=omp or pi, so a hook that keeps per-harness data (model-tier-guard's
+// tier map) reads the right one.
+//
 // The handler's second argument (`ctx`) is read for `cwd` and `sessionId` when the event lacks them. Whether
 // omp and Pi pass such a context object is UNVERIFIED; the fallback is process.cwd() and no session id.
 import { join, isAbsolute } from "node:path";
