@@ -43,6 +43,58 @@
         touch "$out"
       '';
 
+  # home.antigravity: installs the agy CLI only. The profile gets exactly the configured package, and the
+  # assertion refuses a package whose mainProgram is not agy (the IDE, which ships an app bundle).
+  # Stubs stand in for home-manager's options (this flake has no home-manager input).
+  antigravity-cli =
+    let
+      stubs = {
+        options.home.packages = lib.mkOption {
+          type = lib.types.listOf lib.types.package;
+          default = [ ];
+        };
+        options.assertions = lib.mkOption {
+          type = lib.types.listOf lib.types.unspecified;
+          default = [ ];
+        };
+      };
+      agy = pkgs.runCommand "agy" { meta.mainProgram = "agy"; } "mkdir -p $out/bin; touch $out/bin/agy";
+      ide = pkgs.runCommand "antigravity" { meta.mainProgram = "antigravity"; } "mkdir -p $out";
+      evalWith =
+        extra:
+        (lib.evalModules {
+          specialArgs = { inherit pkgs; };
+          modules = [
+            ../modules/home/antigravity.nix
+            stubs
+            { config.home.antigravity = extra; }
+          ];
+        }).config;
+      on = evalWith {
+        enable = true;
+        package = agy;
+      };
+      bad = evalWith {
+        enable = true;
+        package = ide;
+      };
+      off = evalWith { package = agy; };
+      cases = {
+        installs-only-the-package = map (p: p.name) on.home.packages == [ "agy" ];
+        accepts-agy = builtins.all (a: a.assertion) on.assertions;
+        refuses-the-ide = !(builtins.all (a: a.assertion) bad.assertions);
+        off-installs-nothing = off.home.packages == [ ];
+      };
+      failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
+    in
+    pkgs.runCommand "antigravity-cli" { } ''
+      ${lib.optionalString (failed != [ ]) ''
+        echo "failed: ${lib.concatStringsSep ", " failed}" >&2
+        exit 1
+      ''}
+      touch "$out"
+    '';
+
   # home.contextMode.replaceTriggerBytes: the option reaches settings.json's env as
   # CTX_REPLACE_TRIGGER_BYTES, leaves other env keys alone and adds nothing when unset. Evaluated
   # with stubs for the two options it touches (this flake has no home-manager input). A failed
