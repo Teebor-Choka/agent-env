@@ -92,6 +92,12 @@
         {
           # C11 MCP server that indexes a codebase into a knowledge graph.
           inherit (unstable) codebase-memory-mcp omp;
+          # The `agy` terminal client (unfree, bin/agy only). nixpkgs's `antigravity` is the IDE: never use it here.
+          antigravity-cli =
+            (import nixpkgs-unstable {
+              inherit system;
+              config.allowUnfree = true;
+            }).antigravity-cli;
           agentic-tools = self.packages.${system}.agentic-tools;
           # Headless `t3 serve` for the t3-connect layer, with Claude on its PATH. The desktop wrapper is
           # removed so electron leaves the runtime closure; on darwin the .app bundle symlinks to it, so
