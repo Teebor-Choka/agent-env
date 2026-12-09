@@ -81,6 +81,16 @@ ompExtension(spec([hk("a", record)]))(pi);
 await pi.h.tool_call({ toolName: "anything", input: {} });
 eq("a hook with no tools matches every tool, and an unknown name passes through exactly", "anything", JSON.parse(readFileSync(seen, "utf8")).tool_name);
 
+// A hook tells harnesses apart by AGENT_HARNESS (model-tier-guard picks its model map from it).
+const envFile = join(dir, "harness-env");
+const recordHarness = script("record-harness", `cat >/dev/null; printf '%s' "$AGENT_HARNESS" > ${envFile}`);
+for (const [name, ext] of [["omp", ompExtension], ["pi", piExtension]]) {
+  pi = host();
+  ext(spec([hk("a", recordHarness, { tools: "task" })]))(pi);
+  await pi.h.tool_call({ toolName: "task", input: {} });
+  eq(`${name} runs its hooks with AGENT_HARNESS=${name}`, name, readFileSync(envFile, "utf8"));
+}
+
 pi = host();
 ompExtension(spec([hk("a", rewrite, { tools: "bash" })]))(pi);
 eq("omp returns the rewritten input", { input: { command: "echo rewritten" } }, await pi.h.tool_call({ toolName: "bash", input: { command: "rm -rf /" } }));
@@ -429,6 +439,20 @@ eq("the default timeout is 60 s", 60000, (await import("../modules/hooks-runtime
       translateInput("tool.before", { cwd: "/repo", toolCall: { name: "send_message", args: { Recipient: "peer-1", Message: "hi" } } }).tool_name,
       translateInput("tool.before", { cwd: "/repo", toolCall: { name: "send_message", args: { Recipient: "peer-1", Message: "hi" } } }).tool_input.to,
     ]);
+  eq("antigravity invoke_subagent maps Model to model",
+    "pro",
+    translateInput("tool.before", { cwd: "/repo", toolCall: { name: "invoke_subagent", args: { Model: "pro", TypeName: "research", Role: "R", Prompt: "P" } } }).tool_input.model);
+  eq("antigravity invoke_subagent without Model carries no model",
+    undefined,
+    translateInput("tool.before", { cwd: "/repo", toolCall: { name: "invoke_subagent", args: { TypeName: "research", Role: "R", Prompt: "P" } } }).tool_input.model);
+  eq("antigravity invoke_subagent updatedInput reverse-maps model -> Model",
+    { decision: "allow", overwrite: { Model: "flash", Prompt: "P", TypeName: "t", Role: "d" } },
+    translateOutput("tool.before", "block", "invoke_subagent", {}, { updatedInput: { model: "flash", prompt: "P", subagent_type: "t", description: "d" } }));
+  script("harness-agy", `cat >/dev/null; printf '%s' "$AGENT_HARNESS" > ${envFile}`);
+  runAdapter(["--event", "tool.before", "--enforce", "block", "--id", "h", "--script", "./harness-agy"], {
+    conversationId: "c1", cwd: dir, toolCall: { name: "run_command", args: { CommandLine: "x" } },
+  });
+  eq("adapter: hooks run with AGENT_HARNESS=antigravity", "antigravity", readFileSync(envFile, "utf8"));
   eq("antigravity edit_file updatedInput reverse-maps file_path/old_string/new_string",
     { decision: "allow", overwrite: { Path: "/repo/x", Target: "a", Replacement: "b" } },
     translateOutput("tool.before", "block", "edit_file", {}, { updatedInput: { file_path: "/repo/x", old_string: "a", new_string: "b" } }));

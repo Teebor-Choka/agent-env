@@ -60,6 +60,7 @@ export function translateToolInput(nativeToolName, rawArgs) {
         prompt: args.Prompt ?? args.prompt ?? "",
         subagent_type: args.TypeName ?? args.subagent_type ?? "",
         description: args.Role ?? args.description ?? "",
+        ...((args.Model ?? args.model) !== undefined && { model: args.Model ?? args.model }),
       };
     case "send_message":
       return {
@@ -71,6 +72,8 @@ export function translateToolInput(nativeToolName, rawArgs) {
       return { ...args };
   }
 }
+
+const SUBAGENT_BACK = { model: "Model", prompt: "Prompt", subagent_type: "TypeName", description: "Role" };
 
 export function reverseToolInput(nativeToolName, updatedInput) {
   if (!updatedInput || typeof updatedInput !== "object" || Array.isArray(updatedInput)) return null;
@@ -86,6 +89,8 @@ export function reverseToolInput(nativeToolName, updatedInput) {
       out.Replacement = v;
     } else if (nativeToolName === "write_file" && k === "content") {
       out.Content = v;
+    } else if (nativeToolName === "invoke_subagent" && SUBAGENT_BACK[k]) {
+      out[SUBAGENT_BACK[k]] = v;
     } else {
       out[k] = v;
     }
@@ -226,7 +231,7 @@ async function main() {
     payload,
     timeoutMs,
     cwd: workspaceCwd,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: workspaceCwd },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: workspaceCwd, AGENT_HARNESS: "antigravity" },
   });
   if ((r.unrunnable || r.failed) && args.enforce === "block") {
     const why = r.unrunnable ? `cannot run ${scriptPath} (${r.unrunnable})` : `${scriptPath} ${r.failed}`;
