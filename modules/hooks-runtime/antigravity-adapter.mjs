@@ -4,7 +4,7 @@
 // protojson on stdin, and parses stdout strictly as protojson (exit 0 required; non-zero exits
 // fail open). This adapter translates Antigravity's stdin payload into the Claude-shaped payload
 // that shared hook scripts expect, runs the script with cwd/CLAUDE_PROJECT_DIR set to the user's
-// workspace directory, and translates the script's decision back to Antigravity's strict schema.
+// workspace directory (and AGENT_HARNESS=antigravity, which selects model-tier-guard's tier map), and translates the script's decision back to Antigravity's strict schema.
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { claudeToolName, runHook } from "./hook-core.mjs";
@@ -60,6 +60,7 @@ export function translateToolInput(nativeToolName, rawArgs) {
         prompt: args.Prompt ?? args.prompt ?? "",
         subagent_type: args.TypeName ?? args.subagent_type ?? "",
         description: args.Role ?? args.description ?? "",
+        ...((args.Model ?? args.model) !== undefined && { model: args.Model ?? args.model }),
       };
     case "send_message":
       return {
@@ -72,9 +73,12 @@ export function translateToolInput(nativeToolName, rawArgs) {
   }
 }
 
+const SUBAGENT_BACK = { model: "Model", prompt: "Prompt", subagent_type: "TypeName", description: "Role" };
+
 export function reverseToolInput(nativeToolName, updatedInput) {
   if (!updatedInput || typeof updatedInput !== "object" || Array.isArray(updatedInput)) return null;
   const out = {};
+  const mapped = {}; // applied last, so a rewritten value beats its untouched native twin whatever the key order
   for (const [k, v] of Object.entries(updatedInput)) {
     if (nativeToolName === "run_command" && k === "command") {
       out.CommandLine = v;
@@ -86,10 +90,14 @@ export function reverseToolInput(nativeToolName, updatedInput) {
       out.Replacement = v;
     } else if (nativeToolName === "write_file" && k === "content") {
       out.Content = v;
+    } else if (nativeToolName === "invoke_subagent" && Object.hasOwn(SUBAGENT_BACK, k)) {
+      // translateToolInput defaults these to "": do not write a default back as a real native field
+      if (v !== "" || k === "model") mapped[SUBAGENT_BACK[k]] = v;
     } else {
       out[k] = v;
     }
   }
+  Object.assign(out, mapped);
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -226,7 +234,7 @@ async function main() {
     payload,
     timeoutMs,
     cwd: workspaceCwd,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: workspaceCwd },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: workspaceCwd, AGENT_HARNESS: "antigravity" },
   });
   if ((r.unrunnable || r.failed) && args.enforce === "block") {
     const why = r.unrunnable ? `cannot run ${scriptPath} (${r.unrunnable})` : `${scriptPath} ${r.failed}`;

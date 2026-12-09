@@ -9,6 +9,9 @@
 // `block` hook that cannot start (missing script, EACCES) writes one stderr line per script, so the gate
 // is not silently off. As in Claude, a `block` hook still fails open on a crash, a timeout or bad output.
 //
+// Each hook runs with AGENT_HARNESS=omp or pi, so a hook that keeps per-harness data (model-tier-guard's
+// tier map) reads the right one.
+//
 // The handler's second argument (`ctx`) is read for `cwd` and `sessionId` when the event lacks them. Whether
 // omp and Pi pass such a context object is UNVERIFIED; the fallback is process.cwd() and no session id.
 import { join, isAbsolute } from "node:path";
@@ -37,7 +40,7 @@ const reportNotRun = (h, script, reason) => {
 // Run the matching hooks in manifest order against one tool call. The first block-hook deny wins, and a
 // rewrite feeds the next hook's payload. An `asked` deny (ask or defer) is a gate for any `enforce`. `warnDeny`: "context" turns a warn hook's deny into context,
 // "drop" discards it. Returns { deny, reason } | { input?, additionalContext? } | null.
-async function runToolBefore(spec, ev, ctx, warnDeny) {
+async function runToolBefore(spec, ev, ctx, warnDeny, harness) {
   let input = ev.input;
   let rewritten = false;
   let blockRewrite = false; // a block hook produced a rewrite
@@ -47,6 +50,7 @@ async function runToolBefore(spec, ev, ctx, warnDeny) {
     const script = isAbsolute(h.script) ? h.script : join(spec.root, h.script);
     const r = await runHook({
       script,
+      env: { ...process.env, AGENT_HARNESS: harness },
       timeoutMs: timeoutMs(h.timeout),
       payload: toPayload({
         event: "PreToolUse",
@@ -78,7 +82,7 @@ async function runToolBefore(spec, ev, ctx, warnDeny) {
 export const ompExtension = (rawSpec) => (pi) => {
   const spec = compile(rawSpec);
   pi.on("tool_call", async (ev, ctx) => {
-    const r = await runToolBefore(spec, ev, ctx, "context");
+    const r = await runToolBefore(spec, ev, ctx, "context", "omp");
     if (!r) return undefined;
     if (r.deny) return { block: true, reason: r.reason };
     const out = {};
@@ -110,7 +114,7 @@ function applyInPlace(target, next) {
 export const piExtension = (rawSpec) => (pi) => {
   const spec = compile(rawSpec);
   pi.on("tool_call", async (ev, ctx) => {
-    const r = await runToolBefore(spec, ev, ctx, "drop");
+    const r = await runToolBefore(spec, ev, ctx, "drop", "pi");
     if (!r) return undefined;
     if (r.deny) return { block: true, reason: r.reason };
     if (r.input && !applyInPlace(ev.input, r.input)) {
