@@ -306,10 +306,18 @@
         config.allowUnfreePredicate = p: lib.getName p == "claude-code";
         overlays = [ self.overlays.default ];
       };
-      # Synthetic prev.claude-code matching nixpkgs-26.05-darwin's wrapper so the check proves
-      # overlays.default actually strips the flag even when this flake's own nixpkgs lock predates it.
-      fakePrev = pkgs // {
-        claude-code = pkgs.stdenv.mkDerivation {
+      applyOverlay =
+        drv:
+        let
+          fakePrev = pkgs // {
+            claude-code = drv;
+          };
+        in
+        (self.overlays.default fakePrev fakePrev).claude-code or drv;
+      # Synthetic prev.claude-code variants covering middle flag (nixpkgs-26.05-darwin), quoted
+      # trailing flag (no backslash), and postInstall-only (no installPhase attr).
+      middlePatched = applyOverlay (
+        pkgs.stdenv.mkDerivation {
           pname = "claude-code";
           version = "0.0.0-test";
           dontUnpack = true;
@@ -321,25 +329,60 @@
               --prefix PATH : /bin
             runHook postInstall
           '';
-        };
-      };
-      patched = (self.overlays.default fakePrev fakePrev).claude-code or fakePrev.claude-code;
-      patchedPhase = patched.installPhase or "";
-      realPhase = overlaid.claude-code.installPhase or "";
+        }
+      );
+      trailingPatched = applyOverlay (
+        pkgs.stdenv.mkDerivation {
+          pname = "claude-code";
+          version = "0.0.0-test";
+          dontUnpack = true;
+          installPhase = ''
+            runHook preInstall
+            wrapProgram $out/bin/claude \
+              --set USE_BUILTIN_RIPGREP 0 \
+              --set-default 'CLAUDE_CODE_CERT_STORE' 'system'
+            runHook postInstall
+          '';
+        }
+      );
+      postInstallPatched = applyOverlay (
+        pkgs.stdenv.mkDerivation {
+          pname = "claude-code";
+          version = "0.0.0-test";
+          dontUnpack = true;
+          postInstall = ''
+            wrapProgram $out/bin/claude \
+              --set USE_BUILTIN_RIPGREP 0 \
+              --set-default "CLAUDE_CODE_CERT_STORE" "system" \
+              --prefix PATH : /bin
+          '';
+        }
+      );
+      middlePhase = middlePatched.installPhase or "";
+      trailingPhase = trailingPatched.installPhase or "";
+      postPhase = postInstallPatched.postInstall or "";
+      realPhase = (overlaid.claude-code.installPhase or "") + (overlaid.claude-code.postInstall or "");
       cases = {
-        strips-cert-store-from-wrapper = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" patchedPhase);
-        keeps-other-wrapper-flags = lib.hasInfix "USE_BUILTIN_RIPGREP" patchedPhase;
-        keeps-prefix-path = lib.hasInfix "--prefix PATH : /bin" patchedPhase;
+        strips-middle-flag = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" middlePhase);
+        keeps-other-wrapper-flags = lib.hasInfix "USE_BUILTIN_RIPGREP" middlePhase;
+        keeps-prefix-path = lib.hasInfix "--prefix PATH : /bin" middlePhase;
+        strips-quoted-trailing-flag = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" trailingPhase);
+        strips-dangling-backslash = !(lib.hasInfix "USE_BUILTIN_RIPGREP 0 \\" trailingPhase);
+        strips-postInstall-flag = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" postPhase);
+        does-not-synthesize-installPhase = !(postInstallPatched ? installPhase);
         real-package-clean = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" realPhase);
         preserves-pname = lib.getName overlaid.claude-code == "claude-code";
       };
       failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
     in
-    pkgs.runCommand "claude-code-cert-store" { } ''
+    pkgs.runCommand "claude-code-cert-store" { nativeBuildInputs = [ pkgs.bash ]; } ''
       ${lib.optionalString (failed != [ ]) ''
         echo "failed: ${lib.concatStringsSep ", " failed}" >&2
         exit 1
       ''}
+      bash -n ${pkgs.writeText "middle.sh" middlePhase}
+      bash -n ${pkgs.writeText "trailing.sh" trailingPhase}
+      bash -n ${pkgs.writeText "post.sh" postPhase}
       touch "$out"
     '';
 }
