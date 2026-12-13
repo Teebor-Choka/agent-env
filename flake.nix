@@ -308,6 +308,7 @@
           (import ./checks/hooks.nix { inherit lib pkgs; })
           (import ./checks/tools.nix {
             inherit
+              self
               nixpkgs
               lib
               system

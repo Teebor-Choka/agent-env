@@ -1,6 +1,7 @@
 # checks/tools.nix
 # Packaged tools: the codebase-memory watchdog, the context-mode plugin and its option, the statusline.
 {
+  self,
   nixpkgs,
   lib,
   system,
@@ -293,4 +294,52 @@
         bash ${../tests/antigravity-mcp-suite.sh} ${scriptFile}
         touch "$out"
       '';
+
+  # overlays.default must not let nixpkgs pin CLAUDE_CODE_CERT_STORE=system in claude-code's
+  # wrapper (on macOS that reads only /Library/Keychains/System.keychain and drops bundled roots,
+  # breaking TLS verification). Leaving the env var unset keeps Claude Code's upstream default
+  # (`bundled,system`) while still honoring an explicit caller-set CLAUDE_CODE_CERT_STORE.
+  claude-code-cert-store =
+    let
+      overlaid = import nixpkgs {
+        inherit system;
+        config.allowUnfreePredicate = p: lib.getName p == "claude-code";
+        overlays = [ self.overlays.default ];
+      };
+      # Synthetic prev.claude-code matching nixpkgs-26.05-darwin's wrapper so the check proves
+      # overlays.default actually strips the flag even when this flake's own nixpkgs lock predates it.
+      fakePrev = pkgs // {
+        claude-code = pkgs.stdenv.mkDerivation {
+          pname = "claude-code";
+          version = "0.0.0-test";
+          dontUnpack = true;
+          installPhase = ''
+            runHook preInstall
+            wrapProgram $out/bin/claude \
+              --set USE_BUILTIN_RIPGREP 0 \
+              --set-default CLAUDE_CODE_CERT_STORE system \
+              --prefix PATH : /bin
+            runHook postInstall
+          '';
+        };
+      };
+      patched = (self.overlays.default fakePrev fakePrev).claude-code or fakePrev.claude-code;
+      patchedPhase = patched.installPhase or "";
+      realPhase = overlaid.claude-code.installPhase or "";
+      cases = {
+        strips-cert-store-from-wrapper = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" patchedPhase);
+        keeps-other-wrapper-flags = lib.hasInfix "USE_BUILTIN_RIPGREP" patchedPhase;
+        keeps-prefix-path = lib.hasInfix "--prefix PATH : /bin" patchedPhase;
+        real-package-clean = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" realPhase);
+        preserves-pname = lib.getName overlaid.claude-code == "claude-code";
+      };
+      failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
+    in
+    pkgs.runCommand "claude-code-cert-store" { } ''
+      ${lib.optionalString (failed != [ ]) ''
+        echo "failed: ${lib.concatStringsSep ", " failed}" >&2
+        exit 1
+      ''}
+      touch "$out"
+    '';
 }
