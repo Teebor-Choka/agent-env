@@ -1,6 +1,7 @@
 # checks/tools.nix
 # Packaged tools: the codebase-memory watchdog, the context-mode plugin and its option, the statusline.
 {
+  self,
   nixpkgs,
   lib,
   system,
@@ -293,4 +294,95 @@
         bash ${../tests/antigravity-mcp-suite.sh} ${scriptFile}
         touch "$out"
       '';
+
+  # overlays.default must not let nixpkgs pin CLAUDE_CODE_CERT_STORE=system in claude-code's
+  # wrapper (on macOS that reads only /Library/Keychains/System.keychain and drops bundled roots,
+  # breaking TLS verification). Leaving the env var unset keeps Claude Code's upstream default
+  # (`bundled,system`) while still honoring an explicit caller-set CLAUDE_CODE_CERT_STORE.
+  claude-code-cert-store =
+    let
+      overlaid = import nixpkgs {
+        inherit system;
+        config.allowUnfreePredicate = p: lib.getName p == "claude-code";
+        overlays = [ self.overlays.default ];
+      };
+      applyOverlay =
+        drv:
+        let
+          fakePrev = pkgs // {
+            claude-code = drv;
+          };
+        in
+        (self.overlays.default fakePrev fakePrev).claude-code or drv;
+      # Synthetic prev.claude-code variants covering middle flag (nixpkgs-26.05-darwin), quoted
+      # trailing flag (no backslash), and postInstall-only (no installPhase attr).
+      middlePatched = applyOverlay (
+        pkgs.stdenv.mkDerivation {
+          pname = "claude-code";
+          version = "0.0.0-test";
+          dontUnpack = true;
+          installPhase = ''
+            runHook preInstall
+            wrapProgram $out/bin/claude \
+              --set USE_BUILTIN_RIPGREP 0 \
+              --set-default CLAUDE_CODE_CERT_STORE system \
+              --prefix PATH : /bin
+            runHook postInstall
+          '';
+        }
+      );
+      trailingPatched = applyOverlay (
+        pkgs.stdenv.mkDerivation {
+          pname = "claude-code";
+          version = "0.0.0-test";
+          dontUnpack = true;
+          installPhase = ''
+            runHook preInstall
+            wrapProgram $out/bin/claude \
+              --set USE_BUILTIN_RIPGREP 0 \
+              --set-default 'CLAUDE_CODE_CERT_STORE' 'system'
+            runHook postInstall
+          '';
+        }
+      );
+      postInstallPatched = applyOverlay (
+        pkgs.stdenv.mkDerivation {
+          pname = "claude-code";
+          version = "0.0.0-test";
+          dontUnpack = true;
+          postInstall = ''
+            wrapProgram $out/bin/claude \
+              --set USE_BUILTIN_RIPGREP 0 \
+              --set-default "CLAUDE_CODE_CERT_STORE" "system" \
+              --prefix PATH : /bin
+          '';
+        }
+      );
+      middlePhase = middlePatched.installPhase or "";
+      trailingPhase = trailingPatched.installPhase or "";
+      postPhase = postInstallPatched.postInstall or "";
+      realPhase = (overlaid.claude-code.installPhase or "") + (overlaid.claude-code.postInstall or "");
+      cases = {
+        strips-middle-flag = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" middlePhase);
+        keeps-other-wrapper-flags = lib.hasInfix "USE_BUILTIN_RIPGREP" middlePhase;
+        keeps-prefix-path = lib.hasInfix "--prefix PATH : /bin" middlePhase;
+        strips-quoted-trailing-flag = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" trailingPhase);
+        strips-dangling-backslash = !(lib.hasInfix "USE_BUILTIN_RIPGREP 0 \\" trailingPhase);
+        strips-postInstall-flag = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" postPhase);
+        does-not-synthesize-installPhase = !(postInstallPatched ? installPhase);
+        real-package-clean = !(lib.hasInfix "CLAUDE_CODE_CERT_STORE" realPhase);
+        preserves-pname = lib.getName overlaid.claude-code == "claude-code";
+      };
+      failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
+    in
+    pkgs.runCommand "claude-code-cert-store" { nativeBuildInputs = [ pkgs.bash ]; } ''
+      ${lib.optionalString (failed != [ ]) ''
+        echo "failed: ${lib.concatStringsSep ", " failed}" >&2
+        exit 1
+      ''}
+      bash -n ${pkgs.writeText "middle.sh" middlePhase}
+      bash -n ${pkgs.writeText "trailing.sh" trailingPhase}
+      bash -n ${pkgs.writeText "post.sh" postPhase}
+      touch "$out"
+    '';
 }

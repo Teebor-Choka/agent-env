@@ -80,6 +80,45 @@
 
       agenticToolsBySystem = forEachSystem mkAgenticTools;
 
+      # nixpkgs wraps claude-code with `--set-default CLAUDE_CODE_CERT_STORE system`. On macOS,
+      # Claude's system store loader reads only /Library/Keychains/System.keychain (missing
+      # SystemRootCertificates.keychain), so dropping `bundled` breaks all HTTPS verification.
+      # Removing that flag restores Claude Code's upstream default (`bundled,system`) without
+      # overriding an explicit CLAUDE_CODE_CERT_STORE set by the caller.
+      stripClaudeCertStore =
+        let
+          isCertLine =
+            line:
+            builtins.match "[[:space:]]*--set-default[[:space:]]+['\"]?CLAUDE_CODE_CERT_STORE['\"]?[[:space:]]+['\"]?system['\"]?[[:space:]]*\\\\?[[:space:]]*" line
+            != null;
+          stripTrailingBackslash =
+            line:
+            let
+              m = builtins.match "(.*)\\\\[[:space:]]*" line;
+            in
+            if m == null then line else builtins.head m;
+          stripFlag =
+            text:
+            let
+              step =
+                acc: line:
+                if isCertLine line then
+                  if lib.hasSuffix "\\" (lib.trim line) || acc == [ ] then
+                    acc
+                  else
+                    lib.init acc ++ [ (stripTrailingBackslash (lib.last acc)) ]
+                else
+                  acc ++ [ line ];
+            in
+            lib.concatStringsSep "\n" (lib.foldl' step [ ] (lib.splitString "\n" text));
+        in
+        pkg:
+        pkg.overrideAttrs (
+          old:
+          lib.optionalAttrs (old ? installPhase) { installPhase = stripFlag old.installPhase; }
+          // lib.optionalAttrs (old ? postInstall) { postInstall = stripFlag old.postInstall; }
+        );
+
       # Packages every agentic guest or host needs, keyed to prev's platform so one overlay serves the
       # darwin host and the linux guests. agentic-tools is lazily bound: it exists for linux only, and
       # the darwin host runs headroom through uvx instead.
@@ -92,6 +131,7 @@
         {
           # C11 MCP server that indexes a codebase into a knowledge graph.
           inherit (unstable) codebase-memory-mcp omp;
+          claude-code = stripClaudeCertStore prev.claude-code;
           # The `agy` terminal client (unfree, bin/agy only). nixpkgs's `antigravity` is the IDE: never use it here.
           antigravity-cli =
             (import nixpkgs-unstable {
@@ -107,6 +147,7 @@
               unfree = import nixpkgs-unstable {
                 inherit system;
                 config.allowUnfree = true;
+                overlays = [ (_: p: { claude-code = stripClaudeCertStore p.claude-code; }) ];
               };
             in
             unfree.t3code.override {
@@ -308,6 +349,7 @@
           (import ./checks/hooks.nix { inherit lib pkgs; })
           (import ./checks/tools.nix {
             inherit
+              self
               nixpkgs
               lib
               system
