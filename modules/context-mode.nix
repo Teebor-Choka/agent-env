@@ -2,12 +2,26 @@
 # dir. The bundle has no npm dependencies and uses node:sqlite (Node >= 24.15), so it only needs a
 # pinned node: the manifest and hook commands call a bare `node`, rewritten to the store path.
 # Shared by home.contextMode and checks.<system>.context-mode.
-{ pkgs }:
+{
+  pkgs,
+  disableHooks ? [ ],
+}:
 let
   inherit (pkgs) lib;
   nodejs = pkgs.nodejs_24;
+  validHooks = [
+    "PreToolUse"
+    "PostToolUse"
+    "PostToolUseFailure"
+    "SessionStart"
+    "UserPromptSubmit"
+  ];
+  badHooks = builtins.filter (h: !(builtins.elem h validHooks)) disableHooks;
 in
 assert lib.assertMsg (lib.versionAtLeast nodejs.version "24.15") "context-mode needs node >= 24.15";
+assert lib.assertMsg (
+  badHooks == [ ]
+) "context-mode disableHooks contains unknown hook event(s): ${lib.concatStringsSep ", " badHooks}";
 pkgs.stdenvNoCC.mkDerivation rec {
   pname = "context-mode-plugin";
   version = "2.2.2";
@@ -33,6 +47,12 @@ pkgs.stdenvNoCC.mkDerivation rec {
       'walk(if type == "object" and (.command? | type) == "string" then .command |= sub("^node "; $n + " ") else . end)' \
       hooks/claude-code.json > hooks.tmp
     mv hooks.tmp hooks/claude-code.json
+    ${lib.optionalString (disableHooks != [ ]) ''
+      jq --argjson drop ${lib.escapeShellArg (builtins.toJSON disableHooks)} \
+        '.hooks |= with_entries(select(.key as $k | ($drop | index($k)) == null))' \
+        hooks/claude-code.json > hooks.tmp
+      mv hooks.tmp hooks/claude-code.json
+    ''}
     # Fail the build when an upstream change leaves a bare `node` command behind.
     jq -e '[.. | .command? | strings | select(startswith("node"))] | length == 0' \
       hooks/claude-code.json .claude-plugin/plugin.json > /dev/null

@@ -24,6 +24,9 @@
     "--no-rate-limit"
     "--no-cache"
     "--no-subscription-tracking"
+    # Resolve CCR retrieval markers inline in the proxy so Claude Code never calls the
+    # unwired `headroom_retrieve` tool.
+    "--ccr-inline-resolve"
   ];
   # No anonymous usage beacon, no daily PyPI update check (the version is pinned).
   headroomEnv = {
@@ -57,7 +60,14 @@
       lock="$HOME/.cache/codebase-memory-index.$(printf '%s' "$PWD" | tr '/ ' '__').lock"
       mkdir -p "$HOME/.cache"
       if mkdir "$lock" 2>/dev/null; then
-        (trap 'rmdir "$lock" 2>/dev/null || true' EXIT; nice -n 19 ionice -c3 codebase-memory-mcp cli index_repository "{\"repo_path\":\"$PWD\"}" >/dev/null 2>&1) &
+        (
+          trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+          if command -v ionice >/dev/null 2>&1; then
+            nice -n 19 ionice -c3 codebase-memory-mcp cli index_repository "{\"repo_path\":\"$PWD\"}" >/dev/null 2>&1
+          else
+            nice -n 19 codebase-memory-mcp cli index_repository "{\"repo_path\":\"$PWD\"}" >/dev/null 2>&1
+          fi
+        ) &
       fi
       exec codebase-memory-mcp''
   ];

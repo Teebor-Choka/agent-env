@@ -463,6 +463,25 @@ eq("the default timeout is 60 s", 60000, (await import("../modules/hooks-runtime
     conversationId: "c1", cwd: dir, toolCall: { name: "run_command", args: { CommandLine: "x" } },
   });
   eq("adapter: hooks run with AGENT_HARNESS=antigravity", "antigravity", readFileSync(envFile, "utf8"));
+  script("skills-dirs-agy", `cat >/dev/null; printf '%s' "\${AGENT_SKILLS_DIRS:-}" > ${envFile}`);
+  {
+    const prev = process.env.AGENT_SKILLS_DIRS;
+    delete process.env.AGENT_SKILLS_DIRS;
+    try {
+      runAdapter(["--event", "session.start", "--enforce", "warn", "--id", "sd", "--script", "./skills-dirs-agy"], {
+        conversationId: "c1", cwd: dir,
+      });
+    } finally {
+      if (prev !== undefined) process.env.AGENT_SKILLS_DIRS = prev;
+    }
+    const home = process.env.HOME || "";
+    eq("adapter: SessionStart sets default AGENT_SKILLS_DIRS when unset",
+      `${home}/.gemini/config/skills:${home}/.gemini/config/plugins`,
+      readFileSync(envFile, "utf8"));
+  }
+  eq("antigravity parentConversationId maps to agent_id",
+    "parent-1",
+    translateInput("tool.before", { conversationId: "c1", parentConversationId: "parent-1", cwd: "/repo", toolCall: { name: "send_message", args: { Recipient: "parent-1", Message: "hi" } } }).agent_id);
   eq("antigravity edit_file updatedInput reverse-maps file_path/old_string/new_string",
     { decision: "allow", overwrite: { Path: "/repo/x", Target: "a", Replacement: "b" } },
     translateOutput("tool.before", "block", "edit_file", {}, { updatedInput: { file_path: "/repo/x", old_string: "a", new_string: "b" } }));

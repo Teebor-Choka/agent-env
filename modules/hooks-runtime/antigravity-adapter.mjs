@@ -111,6 +111,12 @@ export function translateInput(event, agyPayload = {}) {
   if (typeof agyPayload.transcriptPath === "string" && agyPayload.transcriptPath) {
     base.transcript_path = agyPayload.transcriptPath;
   }
+  const parentId = agyPayload.parentConversationId ?? agyPayload.parent_conversation_id;
+  if (typeof parentId === "string" && parentId) {
+    base.agent_id = parentId;
+  } else if (agyPayload.isSubagent === true) {
+    base.agent_id = agyPayload.conversationId || "subagent";
+  }
   if (event === "tool.before" || event === "tool.after") {
     const nativeTool = agyPayload.toolCall?.name ?? "";
     const out = {
@@ -229,12 +235,18 @@ async function main() {
   const workspaceCwd = agyPayload.cwd || agyPayload.workspacePaths?.[0] || process.cwd();
   const payload = translateInput(args.event, agyPayload);
   const timeoutMs = Number.isInteger(args.timeout) && args.timeout > 0 ? args.timeout * 1000 : undefined;
+  const home = process.env.HOME || "";
+  const defaultSkillsDirs = home ? `${home}/.gemini/config/skills:${home}/.gemini/config/plugins` : "";
+  const hookEnv = { ...process.env, CLAUDE_PROJECT_DIR: workspaceCwd, AGENT_HARNESS: "antigravity" };
+  if (!hookEnv.AGENT_SKILLS_DIRS && !hookEnv.AGENT_SKILLS_DIR && defaultSkillsDirs) {
+    hookEnv.AGENT_SKILLS_DIRS = defaultSkillsDirs;
+  }
   const r = await runHook({
     script: scriptPath,
     payload,
     timeoutMs,
     cwd: workspaceCwd,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: workspaceCwd, AGENT_HARNESS: "antigravity" },
+    env: hookEnv,
   });
   if ((r.unrunnable || r.failed) && args.enforce === "block") {
     const why = r.unrunnable ? `cannot run ${scriptPath} (${r.unrunnable})` : `${scriptPath} ${r.failed}`;

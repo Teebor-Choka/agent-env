@@ -30,6 +30,13 @@
         config.allowUnfreePredicate = p: lib.getName p == "context-mode-plugin";
       };
       plugin = import ../modules/context-mode.nix { pkgs = unfreePkgs; };
+      strippedPlugin = import ../modules/context-mode.nix {
+        pkgs = unfreePkgs;
+        disableHooks = [
+          "UserPromptSubmit"
+          "SessionStart"
+        ];
+      };
     in
     pkgs.runCommand "context-mode"
       {
@@ -41,6 +48,8 @@
       }
       ''
         bash ${../tests/context-mode-suite.sh} ${plugin} ${pkgs.nodejs_24}/bin/node
+        jq -e '.hooks | (has("UserPromptSubmit") | not) and (has("SessionStart") | not) and has("PreToolUse") and has("PostToolUse")' \
+          ${strippedPlugin}/hooks/claude-code.json >/dev/null
         touch "$out"
       '';
 

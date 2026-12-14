@@ -17,11 +17,36 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = import ../context-mode.nix { inherit pkgs; };
+      default = import ../context-mode.nix {
+        inherit pkgs;
+        inherit (cfg) disableHooks;
+      };
       defaultText = lib.literalExpression "pinned release bundle of context-mode (modules/context-mode.nix)";
       description = ''
         The plugin dir: `.claude-plugin/plugin.json`, `hooks/` and `skills/`, with `node` in every
         command rewritten to the store path.
+      '';
+    };
+
+    disableHooks = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.enum [
+          "PreToolUse"
+          "PostToolUse"
+          "PostToolUseFailure"
+          "SessionStart"
+          "UserPromptSubmit"
+        ]
+      );
+      default = [ ];
+      example = [
+        "UserPromptSubmit"
+        "SessionStart"
+      ];
+      description = ''
+        Hook event keys stripped from the packaged `hooks/claude-code.json` (for example
+        `UserPromptSubmit` to drop `<context_mode_recall>` injections and `SessionStart` to drop
+        `ctx_resume` reminders while keeping `PreToolUse`/`PostToolUse` output offloading).
       '';
     };
 
