@@ -21,7 +21,11 @@ let
   cfg = config.sandbox;
   has = tool: builtins.elem tool cfg.tools;
   shared = import ./shared.nix;
+  mcpLib = import ./mcp-lib.nix { inherit lib; };
   inherit (shared) headroomArgs headroomEnv codebaseMemoryMcpCmd;
+  claudeMcpServers = mcpLib.renderClaudeServers cfg.mcpServers;
+  opencodeMcpServers = mcpLib.renderOpenCodeServers cfg.mcpServers;
+  codexMcpServersToml = mcpLib.renderCodexServersToml cfg.mcpServers;
   home = "/home/${cfg.user}";
   routeClaude = cfg.compression && has "claude";
 
@@ -34,12 +38,15 @@ let
     lib.optionalAttrs (has "claude") {
       ".claude.json" = json "claude.json" {
         hasCompletedOnboarding = true;
-        mcpServers.codebase-memory-mcp = {
-          type = "stdio";
-          command = "codebase-memory-mcp";
-          args = [ ];
-          alwaysLoad = true;
-        };
+        mcpServers = {
+          codebase-memory-mcp = {
+            type = "stdio";
+            command = "codebase-memory-mcp";
+            args = [ ];
+            alwaysLoad = true;
+          };
+        }
+        // claudeMcpServers;
       };
       ".claude/settings.json" = json "claude-settings.json" {
         env = {
@@ -55,26 +62,32 @@ let
       ".config/opencode/opencode.json" = json "opencode.json" {
         "$schema" = "https://opencode.ai/config.schema.json";
         autoupdate = false;
-        mcp.codebase-memory-mcp = {
-          type = "local";
-          command = codebaseMemoryMcpCmd;
-        };
+        mcp = {
+          codebase-memory-mcp = {
+            type = "local";
+            command = codebaseMemoryMcpCmd;
+          };
+        }
+        // opencodeMcpServers;
       };
     }
     // lib.optionalAttrs (has "codex") {
-      ".codex/config.toml" = pkgs.writeText "codex-config.toml" ''
-        check_for_update_on_startup = false
+      ".codex/config.toml" = pkgs.writeText "codex-config.toml" (
+        ''
+          check_for_update_on_startup = false
 
-        [analytics]
-        enabled = false
+          [analytics]
+          enabled = false
 
-        [feedback]
-        enabled = false
+          [feedback]
+          enabled = false
 
-        [mcp_servers.codebase-memory-mcp]
-        command = "sh"
-        args = ["-c", ${builtins.toJSON (builtins.elemAt codebaseMemoryMcpCmd 2)}]
-      '';
+          [mcp_servers.codebase-memory-mcp]
+          command = "sh"
+          args = ["-c", ${builtins.toJSON (builtins.elemAt codebaseMemoryMcpCmd 2)}]
+        ''
+        + lib.optionalString (codexMcpServersToml != "") "\n${codexMcpServersToml}\n"
+      );
     };
 
   # Every parent directory of a file, shallowest first, each owned by the user (tmpfiles creates
@@ -117,9 +130,19 @@ in
         unconditional (the proxy is part of the image), so a stopped proxy stops Claude.
       '';
     };
+
+    mcpServers = lib.mkOption {
+      type = lib.types.attrsOf mcpLib.serverSubmodule;
+      default = { };
+      description = ''
+        Extra MCP servers rendered alongside `codebase-memory-mcp` into the sandbox user's harness
+        configs (Claude, OpenCode, Codex). Use `bearerTokenEnvVar` for HTTP tokens injected at boot.
+      '';
+    };
   };
 
   config = {
+    assertions = mcpLib.validateServers "sandbox.mcpServers" cfg.mcpServers;
     nixpkgs.overlays = [ self.overlays.default ];
     # claude-code is the only unfree package here.
     nixpkgs.config.allowUnfreePredicate = lib.mkDefault (pkg: lib.getName pkg == "claude-code");

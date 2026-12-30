@@ -114,8 +114,23 @@ let
   };
 
   inherit (import ./shared.nix) headroomArgs headroomEnv codebaseMemoryMcpCmd;
+  mcpLib = import ./mcp-lib.nix { inherit lib; };
 
   cbmHeal = import ./cbm-heal.nix { inherit pkgs; };
+
+  claudeMcpServers = mcpLib.renderClaudeServers cfg.mcpServers;
+  antigravityMcpServers = mcpLib.renderAntigravityServers cfg.mcpServers;
+  opencodeMcpServers = mcpLib.renderOpenCodeServers cfg.mcpServers;
+  codexMcpServersToml = mcpLib.renderCodexServersToml cfg.mcpServers;
+
+  memoryRefreshBin =
+    if cfg.memory.enable && cfg.memory.tokenCommand != null then
+      pkgs.writeShellScriptBin "memory-refresh-token" ''
+        set -euo pipefail
+        ${cfg.memory.tokenCommand}
+      ''
+    else
+      null;
 
 in
 {
@@ -236,6 +251,99 @@ in
         never clobbering other servers) when codebaseMemory.enable is on'';
     };
 
+    mcpServers = lib.mkOption {
+      type = lib.types.attrsOf mcpLib.serverSubmodule;
+      default = { };
+      example = lib.literalExpression ''
+        {
+          agent-memory = {
+            transport = "http";
+            url = "https://memory.example.internal/mcp";
+            bearerTokenEnvVar = "MEMORY_TOKEN";
+          };
+        }
+      '';
+      description = ''
+        Declarative MCP servers wired across the selected harnesses (Claude Code, Antigravity,
+        OpenCode, Codex). Independent of `agentic.enable` for persistent hosts (`ephemeralDisk = false`),
+        where Claude (`~/.claude.json`) and Antigravity (`~/.gemini/config/mcp_config.json`) are updated
+        via idempotent in-place `jq` merges. Raw bearer secrets in headers are refused; use
+        `bearerTokenEnvVar`.
+      '';
+    };
+
+    memory = {
+      enable = lib.mkEnableOption ''
+        cluster-hosted Memory Seam v2 client wiring: registers the Streamable HTTP MCP server under
+        `agentic.mcpServers`, exports non-secret gateway/bank defaults in `shellInit`, and optionally
+        installs the `org-memory` CLI package and a `memory-refresh-token` helper'';
+
+      gatewayUrl = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "https://memory.example.internal";
+        description = "Base URL of the Memory Seam v2 gateway (`https://...` or loopback `http://...`).";
+      };
+
+      mcpPath = lib.mkOption {
+        type = lib.types.str;
+        default = "/mcp";
+        description = "Streamable HTTP MCP path appended to `gatewayUrl`.";
+      };
+
+      serverName = lib.mkOption {
+        type = lib.types.str;
+        default = "agent-memory";
+        description = "MCP server key registered under `agentic.mcpServers`.";
+      };
+
+      tokenEnvVar = lib.mkOption {
+        type = lib.types.str;
+        default = "MEMORY_TOKEN";
+        description = "Environment variable name carrying the short-lived Memory Seam v2 bearer token.";
+      };
+
+      traceBank = lib.mkOption {
+        type = lib.types.str;
+        default = "work/traces";
+        description = "Default Tier 2 working-context bank exported as `MEMORY_TRACE_BANK`.";
+      };
+
+      curatedBank = lib.mkOption {
+        type = lib.types.str;
+        default = "org/curated";
+        description = "Default Tier 3 curated bank exported as `MEMORY_CURATED_BANK`.";
+      };
+
+      harnesses = lib.mkOption {
+        type = lib.types.listOf (lib.types.enum mcpLib.allHarnesses);
+        default = mcpLib.allHarnesses;
+        description = "Harnesses that receive the Memory Seam v2 MCP server registration.";
+      };
+
+      alwaysLoad = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Set Claude Code's `alwaysLoad = true` flag on the memory MCP server.";
+      };
+
+      package = lib.mkOption {
+        type = lib.types.nullOr lib.types.package;
+        default = null;
+        description = "Optional `org-memory` CLI package installed into `environment.systemPackages`.";
+      };
+
+      tokenCommand = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          Optional shell command wrapped as `memory-refresh-token` on PATH so long-lived workstations
+          can mint fresh short-lived bearer tokens (e.g. via mTLS or a local vault helper) without
+          storing credentials in Nix.
+        '';
+      };
+    };
+
     ephemeralDisk = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -280,12 +388,15 @@ in
           home-manager.users.${user}.home.file = lib.mkIf cfg.ephemeralDisk {
             ".claude.json".text = builtins.toJSON {
               hasCompletedOnboarding = true;
-              mcpServers.codebase-memory-mcp = {
-                type = "stdio";
-                command = "codebase-memory-mcp";
-                args = [ ];
-                alwaysLoad = true;
-              };
+              mcpServers = {
+                codebase-memory-mcp = {
+                  type = "stdio";
+                  command = "codebase-memory-mcp";
+                  args = [ ];
+                  alwaysLoad = true;
+                };
+              }
+              // claudeMcpServers;
             };
           };
         })
@@ -318,7 +429,8 @@ in
                 type = "local";
                 command = codebaseMemoryMcpCmd;
               };
-            };
+            }
+            // opencodeMcpServers;
             provider.openrouter.options = {
               apiKey = "{env:OPENROUTER_API_KEY}";
               baseURL = "{env:OPENROUTER_BASE_URL}";
@@ -360,7 +472,8 @@ in
             [mcp_servers.codebase-memory-mcp]
             command = "sh"
             args = ["-c", ${builtins.toJSON (builtins.elemAt codebaseMemoryMcpCmd 2)}]
-          '';
+          ''
+          + lib.optionalString (codexMcpServersToml != "") "\n${codexMcpServersToml}\n";
         })
 
         (lib.mkIf (builtins.elem "omp" cfg.tools) {
@@ -627,6 +740,77 @@ in
         ))
       ]
     ))
+
+    # Memory Seam v2 preset: layers onto `agentic.mcpServers`, exports non-secret gateway/bank
+    # defaults, and optionally installs `org-memory` + `memory-refresh-token`.
+    (lib.mkIf cfg.memory.enable {
+      assertions = [
+        {
+          assertion = mcpLib.isSafeEndpointUrl cfg.memory.gatewayUrl;
+          message = "agentic.memory.gatewayUrl must be an https:// (or loopback http://) URL when agentic.memory.enable = true.";
+        }
+        {
+          assertion = lib.hasPrefix "/" cfg.memory.mcpPath;
+          message = "agentic.memory.mcpPath must start with '/'.";
+        }
+        {
+          assertion = mcpLib.isValidEnvVar cfg.memory.tokenEnvVar;
+          message = "agentic.memory.tokenEnvVar must be a valid POSIX env var name.";
+        }
+        {
+          assertion = mcpLib.isValidBankId cfg.memory.traceBank;
+          message = "agentic.memory.traceBank must match [a-z0-9][a-z0-9._/-]{0,127}.";
+        }
+        {
+          assertion = mcpLib.isValidBankId cfg.memory.curatedBank;
+          message = "agentic.memory.curatedBank must match [a-z0-9][a-z0-9._/-]{0,127}.";
+        }
+      ];
+
+      agentic.mcpServers = {
+        "${cfg.memory.serverName}" = {
+          transport = "http";
+          url = "${lib.removeSuffix "/" cfg.memory.gatewayUrl}${cfg.memory.mcpPath}";
+          bearerTokenEnvVar = cfg.memory.tokenEnvVar;
+          inherit (cfg.memory) harnesses alwaysLoad;
+        };
+      };
+
+      environment.systemPackages =
+        lib.optional (cfg.memory.package != null) cfg.memory.package
+        ++ lib.optional (memoryRefreshBin != null) memoryRefreshBin;
+
+      environment.shellInit = ''
+        [ -n "''${MEMORY_GATEWAY_URL:-}" ] || export MEMORY_GATEWAY_URL=${lib.escapeShellArg (lib.removeSuffix "/" cfg.memory.gatewayUrl)}
+        [ -n "''${MEMORY_TRACE_BANK:-}" ] || export MEMORY_TRACE_BANK=${lib.escapeShellArg cfg.memory.traceBank}
+        [ -n "''${MEMORY_CURATED_BANK:-}" ] || export MEMORY_CURATED_BANK=${lib.escapeShellArg cfg.memory.curatedBank}
+      '';
+    })
+
+    # Declarative MCP registry validation and persistent-host in-place merges (independent of
+    # `agentic.enable` so macOS/Linux workstations can wire shared MCP servers without enabling
+    # guest-managed harness configs).
+    {
+      assertions = mcpLib.validateServers "agentic.mcpServers" cfg.mcpServers;
+    }
+    (lib.mkIf (claudeMcpServers != { } && !cfg.ephemeralDisk) {
+      home-manager.users.${user} =
+        { lib, pkgs, ... }:
+        {
+          home.activation.claudeMcpServers = lib.hm.dag.entryAfter [ "writeBoundary" ] (
+            mcpLib.mkClaudeMergeScript pkgs claudeMcpServers
+          );
+        };
+    })
+    (lib.mkIf (antigravityMcpServers != { }) {
+      home-manager.users.${user} =
+        { lib, pkgs, ... }:
+        {
+          home.activation.antigravityMcpServers = lib.hm.dag.entryAfter [ "writeBoundary" ] (
+            mcpLib.mkAntigravityMergeScript pkgs antigravityMcpServers
+          );
+        };
+    })
 
     # codebase-memory-mcp as one removable unit, independent of `enable`: the package, the
     # registration, and on macOS the wedge watchdog. The platform picks the service-manager tree with a
