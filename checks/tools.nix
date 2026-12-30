@@ -394,4 +394,316 @@
       bash -n ${pkgs.writeText "post.sh" postPhase}
       touch "$out"
     '';
+
+  # agentic.mcpServers, agentic.memory, and sandbox.mcpServers: renders stdio + Streamable HTTP
+  # entries across Claude Code, Antigravity, OpenCode, and Codex, refuses raw bearer literals and
+  # plaintext non-loopback URLs, and runs the live activation merge suite in tests/mcp-servers-suite.sh.
+  mcp-servers =
+    let
+      fakeSelf = {
+        overlays.default = _: _: { };
+        homeModules.agentic = { };
+      };
+      fakePkgs = pkgs // {
+        agentic-tools = pkgs.emptyDirectory;
+        claude-code = pkgs.emptyDirectory;
+        codebase-memory-mcp = pkgs.emptyDirectory;
+        codex = pkgs.emptyDirectory;
+        omp = pkgs.emptyDirectory;
+        opencode = pkgs.emptyDirectory;
+      };
+      hmLib = lib // {
+        hm.dag.entryAfter = after: data: { inherit after data; };
+      };
+      agenticStubs = {
+        options.assertions = lib.mkOption {
+          type = lib.types.listOf lib.types.attrs;
+          default = [ ];
+        };
+        options.nixpkgs.overlays = lib.mkOption {
+          type = lib.types.listOf lib.types.unspecified;
+          default = [ ];
+        };
+        options.environment.systemPackages = lib.mkOption {
+          type = lib.types.listOf lib.types.package;
+          default = [ ];
+        };
+        options.environment.shellInit = lib.mkOption {
+          type = lib.types.lines;
+          default = "";
+        };
+        options.environment.interactiveShellInit = lib.mkOption {
+          type = lib.types.lines;
+          default = "";
+        };
+        options.systemd.services = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+        options.home-manager.sharedModules = lib.mkOption {
+          type = lib.types.listOf lib.types.unspecified;
+          default = [ ];
+        };
+        options.home-manager.users = lib.mkOption {
+          type = lib.types.attrsOf (
+            lib.types.submoduleWith {
+              specialArgs = {
+                lib = hmLib;
+                pkgs = fakePkgs;
+              };
+              modules = [
+                {
+                  options.home.activation = lib.mkOption {
+                    type = lib.types.attrsOf lib.types.attrs;
+                    default = { };
+                  };
+                  options.home.file = lib.mkOption {
+                    type = lib.types.attrsOf (
+                      lib.types.submodule {
+                        options.text = lib.mkOption {
+                          type = lib.types.str;
+                          default = "";
+                        };
+                      }
+                    );
+                    default = { };
+                  };
+                }
+              ];
+            }
+          );
+          default = { };
+        };
+      };
+      evalAgentic =
+        extra:
+        (lib.evalModules {
+          specialArgs = {
+            pkgs = fakePkgs;
+            lib = hmLib;
+          };
+          modules = [
+            (import ../modules/agentic.nix {
+              self = fakeSelf;
+              isLinuxHost = true;
+            })
+            agenticStubs
+            {
+              config.agentic = {
+                user = "t";
+              }
+              // extra;
+            }
+          ];
+        }).config;
+
+      hostCfg = evalAgentic {
+        ephemeralDisk = false;
+        memory = {
+          enable = true;
+          gatewayUrl = "https://memory.example.internal/";
+          tokenCommand = "echo fresh-test-token";
+        };
+        mcpServers.custom-stdio = {
+          transport = "stdio";
+          command = "custom-mcp";
+          args = [ "--flag" ];
+          env.MODE = "ro";
+        };
+      };
+      guestCfg = evalAgentic {
+        enable = true;
+        ephemeralDisk = true;
+        tools = [
+          "claude"
+          "opencode"
+          "codex"
+        ];
+        memory = {
+          enable = true;
+          gatewayUrl = "https://memory.example.internal";
+        };
+      };
+      badSecret = evalAgentic {
+        mcpServers.leaked = {
+          transport = "http";
+          url = "https://mcp.example.internal/mcp";
+          headers.Authorization = "Bearer literal_secret_value";
+        };
+      };
+      badHttp = evalAgentic {
+        mcpServers.plaintext = {
+          transport = "http";
+          url = "http://mcp.example.internal/mcp";
+        };
+      };
+      badLoopbackSpoofIp = evalAgentic {
+        mcpServers.spoof-ip = {
+          transport = "http";
+          url = "http://127.0.0.1.attacker.example/mcp";
+        };
+      };
+      badLoopbackSpoofHost = evalAgentic {
+        mcpServers.spoof-host = {
+          transport = "http";
+          url = "http://localhost.attacker.example/mcp";
+        };
+      };
+      goodLoopbackPort = evalAgentic {
+        mcpServers.local-port = {
+          transport = "http";
+          url = "http://127.0.0.1:8443/mcp";
+        };
+      };
+      badShellBank = evalAgentic {
+        memory = {
+          enable = true;
+          gatewayUrl = "https://memory.example.internal";
+          traceBank = "$(echo pwned)";
+        };
+      };
+      badEnvVar = evalAgentic {
+        mcpServers.bad-env = {
+          transport = "http";
+          url = "https://mcp.example.internal/mcp";
+          bearerTokenEnvVar = "1INVALID";
+        };
+      };
+      badMixed = evalAgentic {
+        mcpServers.mixed = {
+          transport = "stdio";
+          command = "foo";
+          url = "https://mcp.example.internal/mcp";
+        };
+      };
+
+      sandboxStubs = {
+        options.assertions = lib.mkOption {
+          type = lib.types.listOf lib.types.attrs;
+          default = [ ];
+        };
+        options.nixpkgs.overlays = lib.mkOption {
+          type = lib.types.listOf lib.types.unspecified;
+          default = [ ];
+        };
+        options.nixpkgs.config.allowUnfreePredicate = lib.mkOption {
+          type = lib.types.unspecified;
+          default = _: false;
+        };
+        options.users.users = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+        options.environment.systemPackages = lib.mkOption {
+          type = lib.types.listOf lib.types.package;
+          default = [ ];
+        };
+        options.environment.variables = lib.mkOption {
+          type = lib.types.attrsOf lib.types.str;
+          default = { };
+        };
+        options.systemd.tmpfiles.rules = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+        };
+        options.systemd.services = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+      };
+      sbCfg =
+        (lib.evalModules {
+          specialArgs = {
+            pkgs = fakePkgs;
+          };
+          modules = [
+            (import ../modules/sandbox.nix { self = fakeSelf; })
+            sandboxStubs
+            {
+              config.sandbox = {
+                tools = [
+                  "claude"
+                  "codex"
+                ];
+                compression = false;
+                mcpServers.agent-memory = {
+                  transport = "http";
+                  url = "https://memory.example.internal/mcp";
+                  bearerTokenEnvVar = "MEMORY_TOKEN";
+                };
+              };
+            }
+          ];
+        }).config;
+
+      tmpfileTarget =
+        rel:
+        let
+          prefix = "C /home/user/${rel} 0644 user users - ";
+          matching = lib.filter (r: lib.hasPrefix prefix r) sbCfg.systemd.tmpfiles.rules;
+        in
+        lib.removePrefix prefix (builtins.head matching);
+
+      refreshPkg = builtins.head (
+        lib.filter (p: (p.name or "") == "memory-refresh-token") hostCfg.environment.systemPackages
+      );
+
+      claudeAct = pkgs.writeText "mcp-claude-act.sh" hostCfg.home-manager.users.t.home.activation.claudeMcpServers.data;
+      agyAct = pkgs.writeText "mcp-agy-act.sh" hostCfg.home-manager.users.t.home.activation.antigravityMcpServers.data;
+      guestClaude =
+        pkgs.writeText "guest-claude.json"
+          guestCfg.home-manager.users.t.home.file.".claude.json".text;
+      guestOpencode =
+        pkgs.writeText "guest-opencode.json"
+          guestCfg.home-manager.users.t.home.file.".config/opencode/opencode.json".text;
+      guestCodex =
+        pkgs.writeText "guest-codex.toml"
+          guestCfg.home-manager.users.t.home.file.".codex/config.toml".text;
+      sbClaude = tmpfileTarget ".claude.json";
+      sbCodex = tmpfileTarget ".codex/config.toml";
+
+      allOk = xs: builtins.all (a: a.assertion) xs;
+      assertionChecks = {
+        host-valid = allOk hostCfg.assertions;
+        guest-valid = allOk guestCfg.assertions;
+        sandbox-valid = allOk sbCfg.assertions;
+        rejects-raw-bearer = !(allOk badSecret.assertions);
+        rejects-non-loopback-http = !(allOk badHttp.assertions);
+        rejects-loopback-spoof-ip = !(allOk badLoopbackSpoofIp.assertions);
+        rejects-loopback-spoof-host = !(allOk badLoopbackSpoofHost.assertions);
+        accepts-loopback-port = allOk goodLoopbackPort.assertions;
+        rejects-shell-metachars-in-bank = !(allOk badShellBank.assertions);
+        rejects-invalid-env-var = !(allOk badEnvVar.assertions);
+        rejects-mixed-stdio-url = !(allOk badMixed.assertions);
+        shell-init-exports-gateway = lib.hasInfix "export MEMORY_GATEWAY_URL=${lib.escapeShellArg "https://memory.example.internal"}" hostCfg.environment.shellInit;
+        shell-init-exports-trace-bank = lib.hasInfix "export MEMORY_TRACE_BANK=${lib.escapeShellArg "work/traces"}" hostCfg.environment.shellInit;
+        shell-init-quotes-metachars = lib.hasInfix "export MEMORY_TRACE_BANK='$(echo pwned)'" badShellBank.environment.shellInit;
+      };
+      failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) assertionChecks);
+    in
+    pkgs.runCommand "mcp-servers"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.jq
+          pkgs.coreutils
+          pkgs.gnugrep
+        ];
+      }
+      ''
+        ${lib.optionalString (failed != [ ]) ''
+          echo "assertion checks failed: ${lib.concatStringsSep ", " failed}" >&2
+          exit 1
+        ''}
+        bash ${../tests/mcp-servers-suite.sh} \
+          ${claudeAct} \
+          ${agyAct} \
+          ${guestClaude} \
+          ${guestOpencode} \
+          ${guestCodex} \
+          ${sbClaude} \
+          ${sbCodex} \
+          ${refreshPkg}/bin/memory-refresh-token
+        touch "$out"
+      '';
 }
