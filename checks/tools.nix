@@ -711,39 +711,8 @@
   # sandbox-stage-inputs + 5-harness (claude, antigravity, omp, codex, opencode) ACP wiring.
   sandbox-profiles =
     let
-      demoMarketplace = pkgs.runCommand "demo-marketplace" { } ''
-        mkdir -p $out/.claude-plugin $out/skills/demo-skill
-        cat >$out/skills/demo-skill/SKILL.md <<'MD'
-        ---
-        name: demo-skill
-        description: Demo skill
-        ---
-        # Demo
-        MD
-        cat >$out/.claude-plugin/marketplace.json <<'JSON'
-        {
-          "name": "demo",
-          "plugins": [
-            {
-              "name": "demo-plug",
-              "description": "Demo plugin",
-              "source": "./",
-              "skills": ["./skills/demo-skill"]
-            }
-          ]
-        }
-        JSON
-      '';
-      looseSkill = pkgs.runCommand "loose-skill" { } ''
-        mkdir -p $out
-        cat >$out/SKILL.md <<'MD'
-        ---
-        name: loose-skill
-        description: Loose skill
-        ---
-        # Loose
-        MD
-      '';
+      demoMarketplace = ../tests/fixtures/sandbox-profiles/marketplace;
+      looseSkill = ../tests/fixtures/sandbox-profiles/loose-skill;
       fakeAgentPolicy = pkgs.writeShellScriptBin "agent-policy" "echo single";
       bundle = self.lib.mkAgentBundle {
         inherit pkgs;
@@ -853,8 +822,8 @@
         };
       };
       badMemRejected =
-        !(builtins.tryEval (
-          self.lib.mkProfileCatalog {
+        !(builtins.tryEval
+          (self.lib.mkProfileCatalog {
             inherit lib;
             profiles.bad-qemu-2gb = {
               description = "Bad exact 2048 MiB QEMU profile";
@@ -879,23 +848,25 @@
                 };
               };
             };
-          }
-        ).catalogJson).success;
+          }).catalogJson
+        ).success;
 
       fakeSelf = self // {
-        overlays.default =
-          _: p:
-          {
-            claude-code = pkgs.writeShellScriptBin "claude" "true";
-            antigravity-cli = pkgs.writeShellScriptBin "agy" "true";
-            claude-agent-acp = pkgs.writeShellScriptBin "claude-agent-acp" "true";
-            codex-acp = pkgs.writeShellScriptBin "codex-acp" "true";
-            codebase-memory-mcp = pkgs.writeShellScriptBin "codebase-memory-mcp" "true";
-            opencode = pkgs.writeShellScriptBin "opencode" "true";
-            codex = pkgs.writeShellScriptBin "codex" "true";
-            omp = pkgs.writeShellScriptBin "omp" "true";
-            agentic-tools = pkgs.writeShellScriptBin "headroom" "true";
-          };
+        overlays.default = _: p: {
+          claude-code = pkgs.runCommand "claude-code-stub" { } ''
+            mkdir -p $out/bin
+            printf '#!/bin/sh\ntrue\n' >$out/bin/claude
+            chmod +x $out/bin/claude
+          '';
+          antigravity-cli = pkgs.writeShellScriptBin "agy" "true";
+          claude-agent-acp = pkgs.writeShellScriptBin "claude-agent-acp" "true";
+          codex-acp = pkgs.writeShellScriptBin "codex-acp" "true";
+          codebase-memory-mcp = pkgs.writeShellScriptBin "codebase-memory-mcp" "true";
+          opencode = pkgs.writeShellScriptBin "opencode" "true";
+          codex = pkgs.writeShellScriptBin "codex" "true";
+          omp = pkgs.writeShellScriptBin "omp" "true";
+          agentic-tools = pkgs.writeShellScriptBin "headroom" "true";
+        };
       };
       sbStubs = {
         options.nixpkgs.overlays = lib.mkOption {
@@ -1000,8 +971,7 @@
       };
 
       findPkg =
-        name:
-        builtins.head (lib.filter (p: (p.name or "") == name) allSb.environment.systemPackages);
+        name: builtins.head (lib.filter (p: (p.name or "") == name) allSb.environment.systemPackages);
       claudeAcpPkg = findPkg "claude-agent-acp";
       claudeWrapPkg = findPkg "claude";
       agyAcpPkg = findPkg "agy-acp";
@@ -1011,12 +981,17 @@
     in
     assert lib.assertMsg badMemRejected "mkProfileCatalog must reject exact 2048 MiB (microvm.nix#171)";
     assert lib.assertMsg (allOk allSb.assertions) "allSb sandbox assertions failed";
-    assert lib.assertMsg (lib.hasInfix "/root/.claude/CLAUDE.md" rulesStr) "bundle missing /root/.claude/CLAUDE.md";
-    assert lib.assertMsg (lib.hasInfix "/home/user/.gemini/GEMINI.md" rulesStr) "bundle missing /home/user/.gemini/GEMINI.md";
-    assert lib.assertMsg (lib.hasInfix "/root/.omp/agent/mcp.json" rulesStr) "sandbox missing /root/.omp/agent/mcp.json";
-    assert lib.assertMsg (lib.hasInfix "/etc/sandbox-note" rulesStr) "injectFiles missing /etc/sandbox-note";
-    assert lib.assertMsg ((allSb.environment.variables.AGY_CLI_FORCE_FILE_TOKEN_STORAGE or "") == "1")
-      "antigravity sandbox must set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1";
+    assert lib.assertMsg (lib.hasInfix "/root/.claude/CLAUDE.md" rulesStr)
+      "bundle missing /root/.claude/CLAUDE.md";
+    assert lib.assertMsg (lib.hasInfix "/home/user/.gemini/GEMINI.md" rulesStr)
+      "bundle missing /home/user/.gemini/GEMINI.md";
+    assert lib.assertMsg (lib.hasInfix "/root/.omp/agent/mcp.json" rulesStr)
+      "sandbox missing /root/.omp/agent/mcp.json";
+    assert lib.assertMsg (lib.hasInfix "/etc/sandbox-note" rulesStr)
+      "injectFiles missing /etc/sandbox-note";
+    assert lib.assertMsg (
+      (allSb.environment.variables.AGY_CLI_FORCE_FILE_TOKEN_STORAGE or "") == "1"
+    ) "antigravity sandbox must set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1";
     assert lib.assertMsg (lib.hasInfix "sandbox-stage-inputs" allSb.programs.bash.loginShellInit)
       "stageInputs must hook loginShellInit";
     pkgs.runCommand "sandbox-profiles"

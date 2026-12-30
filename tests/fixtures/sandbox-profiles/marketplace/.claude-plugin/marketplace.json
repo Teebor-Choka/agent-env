@@ -1,0 +1,11 @@
+{
+  "name": "demo",
+  "plugins": [
+    {
+      "name": "demo-plug",
+      "description": "Demo plugin",
+      "source": "./",
+      "skills": ["./skills/demo-skill"]
+    }
+  ]
+}

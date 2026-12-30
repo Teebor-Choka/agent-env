@@ -129,8 +129,13 @@
           unstable = nixpkgs-unstable.legacyPackages.${system};
         in
         {
-          # C11 MCP server that indexes a codebase into a knowledge graph.
-          inherit (unstable) codebase-memory-mcp omp;
+          # C11 MCP server that indexes a codebase into a knowledge graph, plus omp and ACP adapters.
+          inherit (unstable)
+            codebase-memory-mcp
+            omp
+            claude-agent-acp
+            codex-acp
+            ;
           claude-code = stripClaudeCertStore prev.claude-code;
           # The `agy` terminal client (unfree, bin/agy only). nixpkgs's `antigravity` is the IDE: never use it here.
           antigravity-cli =
@@ -164,6 +169,13 @@
     in
     {
       overlays.default = overlay;
+
+      # Pure Nix builders (no home-manager, no microvm/sandy): build one store-baked agent bundle
+      # across all 5 harnesses and validate/emit JSON profile catalogs for schedulers.
+      lib = {
+        mkAgentBundle = import ./modules/bundle-lib.nix;
+        mkProfileCatalog = import ./modules/profile-lib.nix;
+      };
 
       # The agentic environment (modules/agentic.nix), once per platform: the option trees for
       # services (systemd vs launchd) and shell init differ, so the platform is fixed per export.
