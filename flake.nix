@@ -127,17 +127,25 @@
         let
           system = prev.stdenv.hostPlatform.system;
           unstable = nixpkgs-unstable.legacyPackages.${system};
+          unstableUnfree = import nixpkgs-unstable {
+            inherit system;
+            config.allowUnfree = true;
+          };
         in
         {
-          # C11 MCP server that indexes a codebase into a knowledge graph.
-          inherit (unstable) codebase-memory-mcp omp;
+          # C11 MCP server that indexes a codebase into a knowledge graph, plus omp and ACP adapters.
+          inherit (unstable)
+            codebase-memory-mcp
+            omp
+            codex-acp
+            ;
           claude-code = stripClaudeCertStore prev.claude-code;
-          # The `agy` terminal client (unfree, bin/agy only). nixpkgs's `antigravity` is the IDE: never use it here.
-          antigravity-cli =
-            (import nixpkgs-unstable {
-              inherit system;
-              config.allowUnfree = true;
-            }).antigravity-cli;
+          # `claude-agent-acp` pulls in unfree `claude-code`; `antigravity-cli` is unfree itself.
+          # Evaluate both from `unstableUnfree` so consumers do not hit legacyPackages unfree refusal.
+          inherit (unstableUnfree)
+            antigravity-cli
+            claude-agent-acp
+            ;
           agentic-tools = self.packages.${system}.agentic-tools;
           # Headless `t3 serve` for the t3-connect layer, with Claude on its PATH. The desktop wrapper is
           # removed so electron leaves the runtime closure; on darwin the .app bundle symlinks to it, so
@@ -164,6 +172,13 @@
     in
     {
       overlays.default = overlay;
+
+      # Pure Nix builders (no home-manager, no microvm/sandy): build one store-baked agent bundle
+      # across all 5 harnesses and validate/emit JSON profile catalogs for schedulers.
+      lib = {
+        mkAgentBundle = import ./modules/bundle-lib.nix;
+        mkProfileCatalog = import ./modules/profile-lib.nix;
+      };
 
       # The agentic environment (modules/agentic.nix), once per platform: the option trees for
       # services (systemd vs launchd) and shell init differ, so the platform is fixed per export.

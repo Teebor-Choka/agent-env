@@ -7,6 +7,7 @@ let
   allHarnesses = [
     "claude"
     "antigravity"
+    "omp"
     "opencode"
     "codex"
   ];
@@ -211,6 +212,8 @@ in
 
   renderAntigravityServers =
     servers: lib.mapAttrs (_: renderAntigravityServer) (enabledFor "antigravity" servers);
+
+  renderOmpServers = servers: lib.mapAttrs (_: renderClaudeServer) (enabledFor "omp" servers);
 
   renderOpenCodeServers =
     servers: lib.mapAttrs (_: renderOpenCodeServer) (enabledFor "opencode" servers);

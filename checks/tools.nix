@@ -706,4 +706,343 @@
           ${refreshPkg}/bin/memory-refresh-token
         touch "$out"
       '';
+
+  # Unified sandbox profiles: pure lib.mkAgentBundle + lib.mkProfileCatalog + generic
+  # sandbox-stage-inputs + 5-harness (claude, antigravity, omp, codex, opencode) ACP wiring.
+  sandbox-profiles =
+    let
+      demoMarketplace = ../tests/fixtures/sandbox-profiles/marketplace;
+      looseSkill = ../tests/fixtures/sandbox-profiles/loose-skill;
+      fakeAgentPolicy = pkgs.writeShellScriptBin "agent-policy" "echo single";
+      bundle = self.lib.mkAgentBundle {
+        inherit pkgs;
+        marketplaces = [ { src = "${demoMarketplace}"; } ];
+        looseSkills = [ "${looseSkill}" ];
+        instructions = pkgs.writeText "AGENTS.md" "# Global Instructions\n";
+        policyFile = pkgs.writeText "policy.md" "mode: single\n";
+        extraBin = [ fakeAgentPolicy ];
+        claudeSettings = {
+          env.TEST_KEY = "1";
+        };
+      };
+      catalogRes = self.lib.mkProfileCatalog {
+        inherit lib;
+        profiles = {
+          claude-demo = {
+            description = "Claude full ACP profile";
+            harness = {
+              kind = "claude";
+              command = [ "claude-agent-acp" ];
+              acp = true;
+            };
+            models = {
+              default = "claude-sonnet-4-6";
+              supported = [
+                "claude-sonnet-4-6"
+                "claude-opus-4-6"
+              ];
+              tiers = {
+                execution = "claude-sonnet-4-6";
+                reasoning = "claude-opus-4-6";
+              };
+            };
+            capabilities = [
+              "swe"
+              "memory"
+            ];
+            runtime = {
+              mem = 2560;
+              vcpu = 2;
+              egress = [ "api.anthropic.com:443" ];
+              auth = {
+                kind = "secret-env";
+                name = "CLAUDE_CODE_OAUTH_TOKEN";
+              };
+              memory = {
+                enable = true;
+                vsockPort = 5005;
+              };
+            };
+          };
+          agy-demo = {
+            description = "Antigravity ACP profile";
+            harness = {
+              kind = "antigravity";
+              command = [ "agy-acp" ];
+              acp = true;
+            };
+            models = {
+              default = "gemini-helium-high";
+              supported = [ "gemini-helium-high" ];
+              tiers = {
+                reasoning = "gemini-helium-high";
+              };
+            };
+            capabilities = [ "swe" ];
+            runtime = {
+              mem = 2560;
+              vcpu = 2;
+              egress = [
+                "oauth2.googleapis.com:443"
+                "cloudcode-pa.googleapis.com:443"
+                "daily-cloudcode-pa.googleapis.com:443"
+                "generativelanguage.googleapis.com:443"
+              ];
+              auth = {
+                kind = "ro-input-dir";
+                name = "agy-auth";
+              };
+            };
+          };
+          omp-demo = {
+            description = "oh-my-pi profile";
+            harness = {
+              kind = "omp";
+              command = [ "omp" ];
+              acp = false;
+            };
+            models = {
+              default = "openrouter/deepseek/deepseek-v4.1-flash-1017";
+              supported = [ "openrouter/deepseek/deepseek-v4.1-flash-1017" ];
+              tiers = {
+                execution = "openrouter/deepseek/deepseek-v4.1-flash-1017";
+              };
+            };
+            capabilities = [ "swe" ];
+            runtime = {
+              mem = 2560;
+              vcpu = 2;
+              egress = [ "openrouter.ai:443" ];
+              auth = {
+                kind = "secret-env";
+                name = "OPENROUTER_API_KEY";
+              };
+            };
+          };
+        };
+      };
+      badMemRejected =
+        !(builtins.tryEval
+          (self.lib.mkProfileCatalog {
+            inherit lib;
+            profiles.bad-qemu-2gb = {
+              description = "Bad exact 2048 MiB QEMU profile";
+              harness = {
+                kind = "claude";
+                command = [ "claude-agent-acp" ];
+                acp = true;
+              };
+              models = {
+                default = "m";
+                supported = [ "m" ];
+                tiers = { };
+              };
+              capabilities = [ ];
+              runtime = {
+                mem = 2048;
+                vcpu = 2;
+                egress = [ ];
+                auth = {
+                  kind = "none";
+                  name = "";
+                };
+              };
+            };
+          }).catalogJson
+        ).success;
+
+      badPortRejected =
+        !(builtins.tryEval
+          (self.lib.mkProfileCatalog {
+            inherit lib;
+            profiles.bad-port = {
+              description = "Bad port > 65535";
+              harness = {
+                kind = "claude";
+                command = [ "claude-agent-acp" ];
+                acp = true;
+              };
+              models = {
+                default = "m";
+                supported = [ "m" ];
+                tiers = { };
+              };
+              capabilities = [ ];
+              runtime = {
+                mem = 2560;
+                vcpu = 2;
+                egress = [ "api.anthropic.com:99999" ];
+                auth = {
+                  kind = "none";
+                  name = "";
+                };
+              };
+            };
+          }).catalogJson
+        ).success;
+
+      fakeSelf = self // {
+        overlays.default = _: p: {
+          claude-code = pkgs.runCommand "claude-code-stub" { } ''
+            mkdir -p $out/bin
+            printf '#!/bin/sh\ntrue\n' >$out/bin/claude
+            chmod +x $out/bin/claude
+          '';
+          antigravity-cli = pkgs.writeShellScriptBin "agy" "true";
+          claude-agent-acp = pkgs.writeShellScriptBin "claude-agent-acp" "true";
+          codex-acp = pkgs.writeShellScriptBin "codex-acp" "true";
+          codebase-memory-mcp = pkgs.writeShellScriptBin "codebase-memory-mcp" "true";
+          opencode = pkgs.writeShellScriptBin "opencode" "true";
+          codex = pkgs.writeShellScriptBin "codex" "true";
+          omp = pkgs.writeShellScriptBin "omp" "true";
+          agentic-tools = pkgs.writeShellScriptBin "headroom" "true";
+        };
+      };
+      sbStubs = {
+        options.nixpkgs.overlays = lib.mkOption {
+          type = lib.types.listOf lib.types.unspecified;
+          default = [ ];
+        };
+        options.nixpkgs.config.allowUnfreePredicate = lib.mkOption {
+          type = lib.types.unspecified;
+          default = _: false;
+        };
+        options.users.users = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+        options.environment.systemPackages = lib.mkOption {
+          type = lib.types.listOf lib.types.package;
+          default = [ ];
+        };
+        options.environment.variables = lib.mkOption {
+          type = lib.types.attrsOf lib.types.str;
+          default = { };
+        };
+        options.environment.shellInit = lib.mkOption {
+          type = lib.types.lines;
+          default = "";
+        };
+        options.programs.bash.loginShellInit = lib.mkOption {
+          type = lib.types.lines;
+          default = "";
+        };
+        options.systemd.tmpfiles.rules = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+        };
+        options.systemd.services = lib.mkOption {
+          type = lib.types.attrsOf lib.types.unspecified;
+          default = { };
+        };
+        options.assertions = lib.mkOption {
+          type = lib.types.listOf lib.types.attrs;
+          default = [ ];
+        };
+      };
+      fakePkgs = pkgs // (fakeSelf.overlays.default pkgs pkgs);
+      evalSb =
+        sandboxCfg:
+        (lib.evalModules {
+          specialArgs = {
+            pkgs = fakePkgs;
+          };
+          modules = [
+            (import ../modules/sandbox.nix { self = fakeSelf; })
+            sbStubs
+            { config.sandbox = sandboxCfg; }
+          ];
+        }).config;
+
+      allSb = evalSb {
+        tools = [
+          "claude"
+          "antigravity"
+          "omp"
+          "codex"
+          "opencode"
+        ];
+        acp = true;
+        compression = false;
+        inherit bundle;
+        targetHomes = [
+          {
+            home = "/root";
+            user = "root";
+            group = "root";
+          }
+          {
+            home = "/home/user";
+            user = "user";
+            group = "users";
+          }
+        ];
+        injectFiles = [
+          {
+            path = "/etc/sandbox-note";
+            text = "hello\n";
+            mode = "0644";
+            writable = false;
+          }
+        ];
+        stageInputs = [
+          {
+            from = "agy-auth";
+            to = ".gemini/antigravity-cli";
+            singleFileName = "oauth_creds.json";
+            stripSubdir = "antigravity-cli";
+            envOnPresent.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+          }
+        ];
+        memory = {
+          enable = true;
+          gatewayUrl = "http://127.0.0.1:5005";
+        };
+      };
+
+      findPkg =
+        name: builtins.head (lib.filter (p: (p.name or "") == name) allSb.environment.systemPackages);
+      claudeAcpPkg = findPkg "claude-agent-acp";
+      claudeWrapPkg = findPkg "claude";
+      agyAcpPkg = findPkg "agy-acp";
+      rulesStr = lib.concatStringsSep "\n" allSb.systemd.tmpfiles.rules;
+      catalogFile = pkgs.writeText "sandy-profiles.json" catalogRes.catalogJson;
+      allOk = xs: builtins.all (a: a.assertion) xs;
+    in
+    assert lib.assertMsg badMemRejected "mkProfileCatalog must reject exact 2048 MiB (microvm.nix#171)";
+    assert lib.assertMsg badPortRejected "mkProfileCatalog must reject egress ports > 65535";
+    assert lib.assertMsg (allOk allSb.assertions) "allSb sandbox assertions failed";
+    assert lib.assertMsg (lib.hasInfix "/root/.claude/CLAUDE.md" rulesStr)
+      "bundle missing /root/.claude/CLAUDE.md";
+    assert lib.assertMsg (lib.hasInfix "/home/user/.gemini/GEMINI.md" rulesStr)
+      "bundle missing /home/user/.gemini/GEMINI.md";
+    assert lib.assertMsg (lib.hasInfix "/root/.omp/agent/mcp.json" rulesStr)
+      "sandbox missing /root/.omp/agent/mcp.json";
+    assert lib.assertMsg (lib.hasInfix "/etc/sandbox-note" rulesStr)
+      "injectFiles missing /etc/sandbox-note";
+    assert lib.assertMsg (
+      (allSb.environment.variables.AGY_CLI_FORCE_FILE_TOKEN_STORAGE or "") == "1"
+    ) "antigravity sandbox must set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1";
+    assert lib.assertMsg (lib.hasInfix "sandbox-stage-inputs" allSb.programs.bash.loginShellInit)
+      "stageInputs must hook loginShellInit";
+    pkgs.runCommand "sandbox-profiles"
+      {
+        nativeBuildInputs = [
+          pkgs.bash
+          pkgs.jq
+          pkgs.coreutils
+          pkgs.findutils
+          pkgs.gnugrep
+        ];
+      }
+      ''
+        bash ${../tests/sandbox-profiles-suite.sh} \
+          ${../modules/stage-inputs.sh} \
+          ${bundle} \
+          ${catalogFile} \
+          ${claudeAcpPkg}/bin/claude-agent-acp \
+          ${claudeWrapPkg}/bin/claude \
+          ${agyAcpPkg}/bin/agy-acp
+        touch "$out"
+      '';
 }
