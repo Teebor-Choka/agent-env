@@ -162,6 +162,31 @@ else
   bad "stage-inputs did not refuse symlink (rc=$rc4)"
 fi
 
+# Case E: path traversal in `from` or `to` is refused fail-closed
+trav_spec="$tmp/trav.json"
+printf '[{"from":"../outside","to":".gemini/out"}]\n' >"$trav_spec"
+rc5=0
+HOME="$h4" SANDBOX_INPUTS_DIR="$in4" SANDBOX_STAGE_SPEC="$trav_spec" bash "$STAGE_SCRIPT" 2>/dev/null || rc5=$?
+if [ "$rc5" -ne 0 ]; then
+  ok "stage-inputs refuses path traversal in from"
+else
+  bad "stage-inputs did not refuse path traversal in from"
+fi
+
+# Case F: command injection via invalid envOnPresent key is refused before indirect expansion
+inj_marker="$tmp/pwned"
+inj_spec="$tmp/inj.json"
+cat >"$inj_spec" <<JSON
+[{"from":"google-adc.json","to":"","envOnPresent":{"a[\$(touch $inj_marker)]":"1"}}]
+JSON
+rc6=0
+HOME="$h3" SANDBOX_INPUTS_DIR="$in3" SANDBOX_STAGE_SPEC="$inj_spec" bash "$STAGE_SCRIPT" 2>/dev/null || rc6=$?
+if [ "$rc6" -ne 0 ] && [ ! -e "$inj_marker" ]; then
+  ok "stage-inputs refuses invalid envOnPresent key without executing command"
+else
+  bad "stage-inputs failed envOnPresent guard (rc=$rc6, marker=$([ -e "$inj_marker" ] && echo present || echo absent))"
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "sandbox-profiles-suite: FAIL" >&2
   exit 1

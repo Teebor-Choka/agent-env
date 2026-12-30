@@ -47,6 +47,24 @@ _sandbox_stage_main() {
     single_name="$(jq -r ".[$idx].singleFileName // \"\"" "$spec_file")"
     strip_subdir="$(jq -r ".[$idx].stripSubdir // \"\"" "$spec_file")"
 
+    # Refuse path traversal or absolute `from` / nested `singleFileName` / `stripSubdir`.
+    if [ -z "$from" ] || [[ "$from" == /* ]] || [[ "/$from/" == *"/../"* ]]; then
+      echo "sandbox-stage-inputs: refusing unsafe from path: $from" >&2
+      return 1
+    fi
+    if [ -n "$to" ] && [[ "/$to/" == *"/../"* ]]; then
+      echo "sandbox-stage-inputs: refusing path traversal in to: $to" >&2
+      return 1
+    fi
+    if [ -n "$single_name" ] && { [[ "$single_name" == */* ]] || [ "$single_name" = ".." ] || [ "$single_name" = "." ]; }; then
+      echo "sandbox-stage-inputs: refusing unsafe singleFileName: $single_name" >&2
+      return 1
+    fi
+    if [ -n "$strip_subdir" ] && { [[ "$strip_subdir" == */* ]] || [ "$strip_subdir" = ".." ] || [ "$strip_subdir" = "." ]; }; then
+      echo "sandbox-stage-inputs: refusing unsafe stripSubdir: $strip_subdir" >&2
+      return 1
+    fi
+
     local src="$inputs_dir/$from"
     if [ -e "$src" ] || [ -L "$src" ]; then
       _sandbox_stage_assert_safe "$src" || return 1
@@ -104,6 +122,11 @@ _sandbox_stage_main() {
         [ -n "$kv" ] || continue
         ek="${kv%%=*}"
         ev="${kv#*=}"
+        # Strict POSIX identifier guard before indirect expansion `${!ek}` (prevents bash array cmd-subst).
+        if [[ ! "$ek" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+          echo "sandbox-stage-inputs: refusing invalid env var name: $ek" >&2
+          return 1
+        fi
         ev="${ev//\{input_path\}/$src}"
         if [ -z "${!ek:-}" ]; then
           export "$ek=$ev"

@@ -20,7 +20,12 @@ let
     "proxy"
     "none"
   ];
-  isHostPort = s: builtins.match "[A-Za-z0-9.-]+:[0-9]{1,5}" s != null;
+  isHostPort =
+    s:
+    let
+      m = builtins.match "([A-Za-z0-9.-]+):([1-9][0-9]{0,4})" s;
+    in
+    m != null && (lib.toInt (builtins.elemAt m 1)) <= 65535;
 
   validateProfile =
     name: p:

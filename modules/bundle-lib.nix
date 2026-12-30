@@ -165,30 +165,45 @@ pkgs.runCommand "agent-bundle"
     # 3. Claude plugin closures + Codex/omp marketplace
     cp ${codexMarketplaceJson} $out/codex/marketplace/.claude-plugin/marketplace.json
     ${lib.concatStringsSep "\n" (
-      lib.mapAttrsToList (name: path: ''
-        ln -s ${path} "$out/claude/plugin-dirs/${name}"
-        cp -rL ${path} "$out/codex/marketplace/${name}"
-        chmod -R u+w "$out/codex/marketplace/${name}"
-        mkdir -p "$out/codex/marketplace/${name}/.claude-plugin" "$out/codex/marketplace/${name}/.codex-plugin"
-        [ -e "$out/codex/marketplace/${name}/.claude-plugin/plugin.json" ] || printf '{"name":"%s"}\n' "${name}" >"$out/codex/marketplace/${name}/.claude-plugin/plugin.json"
-        [ -e "$out/codex/marketplace/${name}/.codex-plugin/plugin.json" ] || cp "$out/codex/marketplace/${name}/.claude-plugin/plugin.json" "$out/codex/marketplace/${name}/.codex-plugin/plugin.json"
-      '') claudePlugins
+      lib.mapAttrsToList (
+        name: path:
+        let
+          qName = lib.escapeShellArg name;
+          qPath = lib.escapeShellArg (toString path);
+          fallbackPluginJson = pkgs.writeText "fallback-plugin.json" (builtins.toJSON { inherit name; });
+        in
+        ''
+          ln -s ${qPath} "$out/claude/plugin-dirs/"${qName}
+          cp -rL ${qPath} "$out/codex/marketplace/"${qName}
+          chmod -R u+w "$out/codex/marketplace/"${qName}
+          mkdir -p "$out/codex/marketplace/"${qName}"/.claude-plugin" "$out/codex/marketplace/"${qName}"/.codex-plugin"
+          [ -e "$out/codex/marketplace/"${qName}"/.claude-plugin/plugin.json" ] || cp ${fallbackPluginJson} "$out/codex/marketplace/"${qName}"/.claude-plugin/plugin.json"
+          [ -e "$out/codex/marketplace/"${qName}"/.codex-plugin/plugin.json" ] || cp "$out/codex/marketplace/"${qName}"/.claude-plugin/plugin.json" "$out/codex/marketplace/"${qName}"/.codex-plugin/plugin.json"
+        ''
+      ) claudePlugins
     )}
 
     # 4. Antigravity plugin closures
     ${lib.concatStringsSep "\n" (
       lib.mapAttrsToList (name: path: ''
-        ln -s ${path} "$out/antigravity/plugins/${name}"
+        ln -s ${lib.escapeShellArg (toString path)} "$out/antigravity/plugins/"${lib.escapeShellArg name}
       '') antigravityPlugins
     )}
 
     # 5. Plugin skills -> neutral agents/skills + opencode/skills + omp/skills
     ${lib.concatStringsSep "\n" (
-      lib.mapAttrsToList (name: path: ''
-        ln -s ${path} "$out/agents/skills/${name}"
-        ln -s ${path} "$out/opencode/skills/${name}"
-        ln -s ${path} "$out/omp/skills/${name}"
-      '') pluginSkills
+      lib.mapAttrsToList (
+        name: path:
+        let
+          qName = lib.escapeShellArg name;
+          qPath = lib.escapeShellArg (toString path);
+        in
+        ''
+          ln -s ${qPath} "$out/agents/skills/"${qName}
+          ln -s ${qPath} "$out/opencode/skills/"${qName}
+          ln -s ${qPath} "$out/omp/skills/"${qName}
+        ''
+      ) pluginSkills
     )}
 
     # 6. swe-workflows hooks for omp and opencode

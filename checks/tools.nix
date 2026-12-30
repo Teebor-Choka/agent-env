@@ -851,6 +851,36 @@
           }).catalogJson
         ).success;
 
+      badPortRejected =
+        !(builtins.tryEval
+          (self.lib.mkProfileCatalog {
+            inherit lib;
+            profiles.bad-port = {
+              description = "Bad port > 65535";
+              harness = {
+                kind = "claude";
+                command = [ "claude-agent-acp" ];
+                acp = true;
+              };
+              models = {
+                default = "m";
+                supported = [ "m" ];
+                tiers = { };
+              };
+              capabilities = [ ];
+              runtime = {
+                mem = 2560;
+                vcpu = 2;
+                egress = [ "api.anthropic.com:99999" ];
+                auth = {
+                  kind = "none";
+                  name = "";
+                };
+              };
+            };
+          }).catalogJson
+        ).success;
+
       fakeSelf = self // {
         overlays.default = _: p: {
           claude-code = pkgs.runCommand "claude-code-stub" { } ''
@@ -980,6 +1010,7 @@
       allOk = xs: builtins.all (a: a.assertion) xs;
     in
     assert lib.assertMsg badMemRejected "mkProfileCatalog must reject exact 2048 MiB (microvm.nix#171)";
+    assert lib.assertMsg badPortRejected "mkProfileCatalog must reject egress ports > 65535";
     assert lib.assertMsg (allOk allSb.assertions) "allSb sandbox assertions failed";
     assert lib.assertMsg (lib.hasInfix "/root/.claude/CLAUDE.md" rulesStr)
       "bundle missing /root/.claude/CLAUDE.md";
