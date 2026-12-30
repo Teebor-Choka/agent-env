@@ -127,22 +127,25 @@
         let
           system = prev.stdenv.hostPlatform.system;
           unstable = nixpkgs-unstable.legacyPackages.${system};
+          unstableUnfree = import nixpkgs-unstable {
+            inherit system;
+            config.allowUnfree = true;
+          };
         in
         {
           # C11 MCP server that indexes a codebase into a knowledge graph, plus omp and ACP adapters.
           inherit (unstable)
             codebase-memory-mcp
             omp
-            claude-agent-acp
             codex-acp
             ;
           claude-code = stripClaudeCertStore prev.claude-code;
-          # The `agy` terminal client (unfree, bin/agy only). nixpkgs's `antigravity` is the IDE: never use it here.
-          antigravity-cli =
-            (import nixpkgs-unstable {
-              inherit system;
-              config.allowUnfree = true;
-            }).antigravity-cli;
+          # `claude-agent-acp` pulls in unfree `claude-code`; `antigravity-cli` is unfree itself.
+          # Evaluate both from `unstableUnfree` so consumers do not hit legacyPackages unfree refusal.
+          inherit (unstableUnfree)
+            antigravity-cli
+            claude-agent-acp
+            ;
           agentic-tools = self.packages.${system}.agentic-tools;
           # Headless `t3 serve` for the t3-connect layer, with Claude on its PATH. The desktop wrapper is
           # removed so electron leaves the runtime closure; on darwin the .app bundle symlinks to it, so
